@@ -43,7 +43,7 @@
         amount: Math.round(Number(i.amount) * 100) / 100,
         // 类别非法时回退本地匹配（含用户学习词），日期非法时用本地日期解析
         categoryId: i.type === 'income' ? null : (CATEGORIES.find(c => c.name === i.category)?.id || Parser.matchCategory((i.note || '') + ' ' + text, state.learned, state.catKeywords).catId || null),
-        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: String(i.note ?? '')
+        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: clipNote(i.note)
       }));
       if (!items.length) throw new Error('empty');
       return { kind: 'records', items };

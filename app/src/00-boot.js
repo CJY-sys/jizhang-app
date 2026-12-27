@@ -1,5 +1,7 @@
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
+  const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
+  const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
     { id: 'yellow', name: '暖黄', color: '#F7D95E' }, { id: 'mint', name: '薄荷绿', color: '#A8D8B9' },
     { id: 'blue', name: '雾霾蓝', color: '#A9C6E8' }, { id: 'pink', name: '樱粉', color: '#F5C6D6' },
@@ -179,7 +181,7 @@
       let id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
       if (recordIds.has(id)) id = uid();
       recordIds.add(id);
-      const note = typeof raw.note === 'string' ? raw.note : '';
+      const note = typeof raw.note === 'string' ? clipNote(raw.note) : '';
       const transfer = isTransfer(raw);
       let categoryId = null, ledgerId = null;
       if (type === 'expense' && !transfer) {

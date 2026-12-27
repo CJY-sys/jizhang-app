@@ -1,6 +1,8 @@
 (function () {
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
+  const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
+  const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
     { id: 'yellow', name: '暖黄', color: '#F7D95E' }, { id: 'mint', name: '薄荷绿', color: '#A8D8B9' },
     { id: 'blue', name: '雾霾蓝', color: '#A9C6E8' }, { id: 'pink', name: '樱粉', color: '#F5C6D6' },
@@ -180,7 +182,7 @@
       let id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
       if (recordIds.has(id)) id = uid();
       recordIds.add(id);
-      const note = typeof raw.note === 'string' ? raw.note : '';
+      const note = typeof raw.note === 'string' ? clipNote(raw.note) : '';
       const transfer = isTransfer(raw);
       let categoryId = null, ledgerId = null;
       if (type === 'expense' && !transfer) {
@@ -1149,7 +1151,7 @@
       let categoryId = null;
       if (type === 'expense' && !transfer) categoryId = CATEGORY_MAP[it.categoryId] && !CATEGORY_MAP[it.categoryId].system ? it.categoryId : UNCATEGORIZED.id;
       const ledger = type === 'expense' && !transfer && categoryId ? ledgerOf(categoryId) : null;
-      const note = String(it.note ?? '');
+      const note = clipNote(it.note);
       const date = Parser.isValidDate(it.date) ? it.date : todayStr();
       const incomeCat = type === 'income' ? (INCOME_CAT_NAMES.includes(it.incomeCat) ? it.incomeCat : matchIncomeCat(note)) : null;
       const r = { id: uid(), type, amount, categoryId, ledgerId: ledger?.id || null, note, date, createdAt: Date.now(), incomeCat };
@@ -1516,7 +1518,7 @@
       <div class="form-row" id="m-incat-row"><label>收入分类</label><select id="m-incat">
         ${INCOME_CAT_NAMES.map(n => `<option value="${n}" ${(record?.incomeCat || '其他') === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="form-row"><label>日期</label><input id="m-date" type="date" value="${record?.date || todayStr()}"></div>
-      <div class="form-row"><label>备注</label><input id="m-note" type="text" placeholder="选填" value="${esc(record?.note || '')}"></div>
+      <div class="form-row"><label>备注</label><input id="m-note" type="text" maxlength="${MAX_NOTE_CHARS}" placeholder="选填" value="${esc(record?.note || '')}"></div>
       <div class="modal-btns">
         ${isEdit ? '<button class="btn-danger" id="m-del">删除</button>' : '<button class="btn-ghost" id="m-cancel">取消</button>'}
         ${isEdit ? '<button class="btn-ghost" id="m-dup">再记一笔</button>' : ''}
@@ -1537,7 +1539,7 @@
       const amount = roundMoney(raw);
       if (!Number.isFinite(raw) || !Number.isFinite(amount) || !(amount > 0)) { toast('请输入正确金额'); return; }
       const date = Parser.isValidDate($('#m-date').value) ? $('#m-date').value : todayStr();
-      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: $('#m-note').value.trim(), incomeCat: curType === 'income' ? $('#m-incat').value : null };
+      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: clipNote($('#m-note').value.trim()), incomeCat: curType === 'income' ? $('#m-incat').value : null };
       if (isEdit) {
         Object.assign(record, data, { ledgerId: curType === 'expense' ? ledgerOf(curCat)?.id || null : null });
         if (record.type === 'income') delete record.transfer;
@@ -2300,11 +2302,12 @@
   // ---------- 备份 ----------
   // bom：仅 CSV 需要（Excel 识别中文）；JSON 不能带 BOM，否则导入解析失败
   function downloadFile(name, content, mime, bom) {
+    const data = (bom ? '\ufeff' : '') + content;
     if (window.Android && Android.saveFile) {
-      const b64 = btoa(unescape(encodeURIComponent(content)));
+      const b64 = btoa(unescape(encodeURIComponent(data)));
       try { toast(Android.saveFile(name, b64)); return; } catch (e) { }
     }
-    const blob = new Blob([(bom ? '\ufeff' : '') + content], { type: mime || 'application/octet-stream' });
+    const blob = new Blob([data], { type: mime || 'application/octet-stream' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -2317,13 +2320,33 @@
     const safeSettings = Object.assign({}, state.settings, { ai: Object.assign({}, state.settings.ai, { apiKey: '' }) });
     downloadFile(`记账备份_${todayStr()}.json`, JSON.stringify(Object.assign({}, state, { settings: safeSettings, media }), null, 2));
   }
-  function exportCsv() {
-    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].join(',')];
-    for (const r of [...state.records].sort((a, b) => a.date.localeCompare(b.date))) {
-      const l = state.ledgers.find(x => x.id === r.ledgerId);
-      rows.push([r.date, r.type === 'income' ? '收入' : '支出', r.type === 'income' ? (r.incomeCat || '其他') : catName(r.categoryId), l ? catName(l.categoryId) : '', (r.type === 'income' ? '' : '-') + money(r.amount), `"${(r.note || '').replace(/"/g, '""')}"`].join(','));
+  // CSV 文本单元格：统一加引号并转义引号；用户可写内容以 = + - @ 或制表/换行开头时前置单引号，防 Excel 公式注入
+  function csvText(v) {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r\n]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  // 金额由程序生成（负数支出以 - 开头），保持纯数值，不做公式前缀
+  function csvNumber(v) { return '"' + String(v ?? '').replace(/"/g, '""') + '"'; }
+  function buildCsv(records, ledgers, nameOf) {
+    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].map(csvText).join(',')];
+    const sorted = [...records].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    for (const r of sorted) {
+      const l = ledgers.find(x => x.id === r.ledgerId);
+      const amount = (r.type === 'income' ? '' : '-') + money(r.amount);
+      rows.push([
+        csvText(r.date),
+        csvText(r.type === 'income' ? '收入' : '支出'),
+        csvText(r.type === 'income' ? (r.incomeCat || '其他') : nameOf(r.categoryId)),
+        csvText(l ? nameOf(l.categoryId) : ''),
+        csvNumber(amount),
+        csvText(r.note || '')
+      ].join(','));
     }
-    downloadFile(`记账流水_${todayStr()}.csv`, rows.join('\n'), 'text/csv', true);
+    return rows.join('\r\n');
+  }
+  function exportCsv() {
+    downloadFile(`记账流水_${todayStr()}.csv`, buildCsv(state.records, state.ledgers, catName), 'text/csv', true);
   }
   function importJson() {
     const inp = document.createElement('input');
@@ -2421,7 +2444,7 @@
         amount: Math.round(Number(i.amount) * 100) / 100,
         // 类别非法时回退本地匹配（含用户学习词），日期非法时用本地日期解析
         categoryId: i.type === 'income' ? null : (CATEGORIES.find(c => c.name === i.category)?.id || Parser.matchCategory((i.note || '') + ' ' + text, state.learned, state.catKeywords).catId || null),
-        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: String(i.note ?? '')
+        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: clipNote(i.note)
       }));
       if (!items.length) throw new Error('empty');
       return { kind: 'records', items };

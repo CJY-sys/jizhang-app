@@ -239,7 +239,7 @@
       let categoryId = null;
       if (type === 'expense' && !transfer) categoryId = CATEGORY_MAP[it.categoryId] && !CATEGORY_MAP[it.categoryId].system ? it.categoryId : UNCATEGORIZED.id;
       const ledger = type === 'expense' && !transfer && categoryId ? ledgerOf(categoryId) : null;
-      const note = String(it.note ?? '');
+      const note = clipNote(it.note);
       const date = Parser.isValidDate(it.date) ? it.date : todayStr();
       const incomeCat = type === 'income' ? (INCOME_CAT_NAMES.includes(it.incomeCat) ? it.incomeCat : matchIncomeCat(note)) : null;
       const r = { id: uid(), type, amount, categoryId, ledgerId: ledger?.id || null, note, date, createdAt: Date.now(), incomeCat };

@@ -1,11 +1,12 @@
   // ---------- 备份 ----------
   // bom：仅 CSV 需要（Excel 识别中文）；JSON 不能带 BOM，否则导入解析失败
   function downloadFile(name, content, mime, bom) {
+    const data = (bom ? '\ufeff' : '') + content;
     if (window.Android && Android.saveFile) {
-      const b64 = btoa(unescape(encodeURIComponent(content)));
+      const b64 = btoa(unescape(encodeURIComponent(data)));
       try { toast(Android.saveFile(name, b64)); return; } catch (e) { }
     }
-    const blob = new Blob([(bom ? '\ufeff' : '') + content], { type: mime || 'application/octet-stream' });
+    const blob = new Blob([data], { type: mime || 'application/octet-stream' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -18,13 +19,33 @@
     const safeSettings = Object.assign({}, state.settings, { ai: Object.assign({}, state.settings.ai, { apiKey: '' }) });
     downloadFile(`记账备份_${todayStr()}.json`, JSON.stringify(Object.assign({}, state, { settings: safeSettings, media }), null, 2));
   }
-  function exportCsv() {
-    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].join(',')];
-    for (const r of [...state.records].sort((a, b) => a.date.localeCompare(b.date))) {
-      const l = state.ledgers.find(x => x.id === r.ledgerId);
-      rows.push([r.date, r.type === 'income' ? '收入' : '支出', r.type === 'income' ? (r.incomeCat || '其他') : catName(r.categoryId), l ? catName(l.categoryId) : '', (r.type === 'income' ? '' : '-') + money(r.amount), `"${(r.note || '').replace(/"/g, '""')}"`].join(','));
+  // CSV 文本单元格：统一加引号并转义引号；用户可写内容以 = + - @ 或制表/换行开头时前置单引号，防 Excel 公式注入
+  function csvText(v) {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r\n]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  // 金额由程序生成（负数支出以 - 开头），保持纯数值，不做公式前缀
+  function csvNumber(v) { return '"' + String(v ?? '').replace(/"/g, '""') + '"'; }
+  function buildCsv(records, ledgers, nameOf) {
+    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].map(csvText).join(',')];
+    const sorted = [...records].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    for (const r of sorted) {
+      const l = ledgers.find(x => x.id === r.ledgerId);
+      const amount = (r.type === 'income' ? '' : '-') + money(r.amount);
+      rows.push([
+        csvText(r.date),
+        csvText(r.type === 'income' ? '收入' : '支出'),
+        csvText(r.type === 'income' ? (r.incomeCat || '其他') : nameOf(r.categoryId)),
+        csvText(l ? nameOf(l.categoryId) : ''),
+        csvNumber(amount),
+        csvText(r.note || '')
+      ].join(','));
     }
-    downloadFile(`记账流水_${todayStr()}.csv`, rows.join('\n'), 'text/csv', true);
+    return rows.join('\r\n');
+  }
+  function exportCsv() {
+    downloadFile(`记账流水_${todayStr()}.csv`, buildCsv(state.records, state.ledgers, catName), 'text/csv', true);
   }
   function importJson() {
     const inp = document.createElement('input');
