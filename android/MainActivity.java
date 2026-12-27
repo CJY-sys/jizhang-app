@@ -300,18 +300,41 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        if (webView != null) {
+            // 恢复 WebView 计时器与页面动画；页面钩子在计时器恢复后再调用
+            webView.resumeTimers();
+            webView.onResume();
+            webView.evaluateJavascript("window.__appResume && window.__appResume()", null);
+        }
     }
 
     @Override
     protected void onPause() {
-        if (webView != null) webView.onPause();
+        if (webView != null) {
+            // 退到后台/切走时先通知页面暂停动画，再暂停 WebView 渲染与 JS 计时器
+            webView.evaluateJavascript("window.__appPause && window.__appPause()", null);
+            webView.onPause();
+            webView.pauseTimers();
+        }
         super.onPause();
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // 只清 WebView 内存缓存，不动 localStorage / IndexedDB / 用户数据
+        if (webView != null && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            webView.clearCache(false);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
-        if (webView != null) webView.destroy();
+        if (webView != null) {
+            if (root != null) root.removeView(webView);
+            webView.destroy();
+            webView = null;
+        }
         super.onDestroy();
     }
 }

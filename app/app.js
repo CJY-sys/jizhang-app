@@ -671,6 +671,15 @@
     // 等翻页动画结束再释放，避免滑动过程中画面突然空掉
     piggyReleaseTimer = setTimeout(releasePiggyFrames, 600);
   }
+  // 切后台/页面隐藏：不等 600ms 定时器（后台 JS 计时器可能被暂停），立即停 RAF 并释放全部帧位图
+  function pausePiggyForBackground() {
+    if (piggyTimer) { cancelAnimationFrame(piggyTimer); piggyTimer = null; }
+    if (piggyReleaseTimer) { clearTimeout(piggyReleaseTimer); piggyReleaseTimer = null; }
+    releasePiggyFrames();
+  }
+  function resumePiggyAfterBackground() {
+    if (ui.view === 'piggy' && document.getElementById('piggy-canvas')) startPiggyAnim();
+  }
   function startPiggyAnim() {
     const cv = document.getElementById('piggy-canvas');
     if (!cv) return;
@@ -893,11 +902,37 @@
       const bg = getComputedStyle(document.body).getPropertyValue('--bg').trim();
       try { Android.setStatusBar(bg, mode === 'light'); } catch (e) { }
     }
+    syncScheduledThemeTimer();
   }
+  // 只有“定时深色”且页面可见时才需要每 30 秒检查一次；切后台/隐藏时清掉定时器
+  let scheduledThemeTimer = null;
+  function stopScheduledThemeTimer() {
+    if (scheduledThemeTimer) { clearInterval(scheduledThemeTimer); scheduledThemeTimer = null; }
+  }
+  function syncScheduledThemeTimer() {
+    const need = state.settings.mode === 'scheduled' && !document.hidden;
+    if (need && !scheduledThemeTimer) {
+      scheduledThemeTimer = setInterval(() => { if (!document.hidden && state.settings.mode === 'scheduled') applyTheme(); }, 30000);
+    } else if (!need) {
+      stopScheduledThemeTimer();
+    }
+  }
+  // 页面隐藏/切后台：停掉定时主题检查与储蓄罐动画，立即释放帧位图
+  function onAppHidden() {
+    stopScheduledThemeTimer();
+    if (typeof pausePiggyForBackground === 'function') pausePiggyForBackground();
+  }
+  // 回到前台：恢复主题（按需重启定时器）与储蓄罐动画
+  function onAppVisible() {
+    applyTheme();
+    if (typeof resumePiggyAfterBackground === 'function') resumePiggyAfterBackground();
+  }
+  window.__appPause = onAppHidden;
+  window.__appResume = onAppVisible;
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
-  // 前台每 30 秒检查一次，跨过设定时间后无需重启即可自动切换
-  setInterval(() => { if (state.settings.mode === 'scheduled') applyTheme(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) applyTheme(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) onAppHidden(); else onAppVisible(); });
+  window.addEventListener('pagehide', onAppHidden);
+  window.addEventListener('pageshow', onAppVisible);
 
   // ---------- Toast ----------
   let toastTimer;
