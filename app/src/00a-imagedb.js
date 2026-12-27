@@ -1,9 +1,9 @@
   // ---------- 图片存储：IndexedDB（localStorage 只存图片 id，避开 5MB 上限） ----------
   // 聊天图片的 dataURL 存 IndexedDB；消息里只保留 imageIds。旧版本直存 dataURL 的消息启动时自动迁移。
   const IMAGE_DB_NAME = 'ledgerAppMedia', IMAGE_STORE = 'images';
-  // 内存缓存有上限：按字符数估算约 24MB（JS 字符串按 2 字节/字符），超出按最近最少使用淘汰。
+  // 内存缓存有上限：按字符数估算约 8–16MB，超出按最近最少使用淘汰（原 12M 字符，调低以减少图片常驻内存）。
   // 只缓存当前可视区附近加载过的图片；离屏 DOM 会释放 src，避免历史图片全部驻留内存。
-  const IMAGE_CACHE_MAX_CHARS = 12 * 1024 * 1024;
+  const IMAGE_CACHE_MAX_CHARS = 8 * 1024 * 1024;
   const imageCache = new Map();   // id -> dataURL（Map 的插入顺序即 LRU 顺序）
   let imageCacheChars = 0;
   let imageDb = null;             // IndexedDB 句柄；不可用时为 null，自动降级为 dataURL 直存

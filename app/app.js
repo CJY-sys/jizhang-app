@@ -265,9 +265,9 @@
   // ---------- 图片存储：IndexedDB（localStorage 只存图片 id，避开 5MB 上限） ----------
   // 聊天图片的 dataURL 存 IndexedDB；消息里只保留 imageIds。旧版本直存 dataURL 的消息启动时自动迁移。
   const IMAGE_DB_NAME = 'ledgerAppMedia', IMAGE_STORE = 'images';
-  // 内存缓存有上限：按字符数估算约 24MB（JS 字符串按 2 字节/字符），超出按最近最少使用淘汰。
+  // 内存缓存有上限：按字符数估算约 8–16MB，超出按最近最少使用淘汰（原 12M 字符，调低以减少图片常驻内存）。
   // 只缓存当前可视区附近加载过的图片；离屏 DOM 会释放 src，避免历史图片全部驻留内存。
-  const IMAGE_CACHE_MAX_CHARS = 12 * 1024 * 1024;
+  const IMAGE_CACHE_MAX_CHARS = 8 * 1024 * 1024;
   const imageCache = new Map();   // id -> dataURL（Map 的插入顺序即 LRU 顺序）
   let imageCacheChars = 0;
   let imageDb = null;             // IndexedDB 句柄；不可用时为 null，自动降级为 dataURL 直存
@@ -947,6 +947,8 @@
 
   // ---------- 聊天 ----------
   const MAX_MSG_CHARS = 12000; // 单条聊天消息上限，防止长 AI 回复把 localStorage 5MB 配额一次撑爆
+  const CHAT_IMAGE_MAX_SIDE = 800;   // 新保存聊天图片的最长边（原 960）：缩放后再存，显著减小 IndexedDB 占用
+  const CHAT_IMAGE_QUALITY = 0.72;   // WebP 优先，WebView/浏览器不支持编码 WebP 时回退 JPEG
   const legacyImageSrcs = new WeakMap();      // 旧格式 dataURL，避免写进 DOM 属性重复占内存
   const chatImageUnloadTimers = new WeakMap();
   let chatImageObserver = null;
@@ -1234,6 +1236,16 @@
       box.appendChild(opt);
     }
   }
+  function chatImageTargetSize(w, h, maxSide) {
+    const max = maxSide || CHAT_IMAGE_MAX_SIDE;
+    const scale = Math.min(1, max / Math.max(w, h));
+    return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+  }
+  function encodeChatImage(canvas) {
+    const webp = canvas.toDataURL('image/webp', CHAT_IMAGE_QUALITY);
+    if (/^data:image\/webp;base64,/.test(webp)) return webp;
+    return canvas.toDataURL('image/jpeg', CHAT_IMAGE_QUALITY);
+  }
   function compressChatImage(file) {
     return new Promise((resolve, reject) => {
       if (!file.type.startsWith('image/')) { reject(new Error('type')); return; }
@@ -1243,14 +1255,14 @@
         const img = new Image();
         img.onerror = () => reject(new Error('image'));
         img.onload = () => {
-          const max = 960, scale = Math.min(1, max / Math.max(img.width, img.height));
+          const size = chatImageTargetSize(img.width, img.height);
           const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.width = size.width;
+          canvas.height = size.height;
           const ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFF'; ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', .74));
+          resolve(encodeChatImage(canvas));
         };
         img.src = reader.result;
       };
