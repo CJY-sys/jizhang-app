@@ -1,0 +1,23 @@
+# 依赖与构建产物
+node_modules/
+android/build/
+android/assets/
+android/res/
+
+# 本机工具链与下载缓存（体积大，不入库）
+tools/jdk/
+tools/sdk/
+tools/.android/
+tools/*.zip
+
+# 打包/签名输出
+*.apk
+*.idsig
+
+# 测试截图与临时文件
+tests/e2e/shots/
+*.log
+.review-tests/
+
+# 素材原始备份（不进安装包，可留在本机）
+assets-backup/piggy-frames-png/

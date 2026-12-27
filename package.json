@@ -1,0 +1,20 @@
+{
+  "name": "jizhang-app",
+  "version": "2.4.0",
+  "private": true,
+  "description": "纯离线安卓记账 App（WebView + 原生壳）",
+  "scripts": {
+    "bundle": "node tools/bundle.js",
+    "check": "node --check app/app.js && node --check app/parser.js && node --check app/keywords.js && node --check app/icons.js",
+    "test": "npm run bundle && npm run check && node --test tests/*.test.js",
+    "serve": "node tools/serve.js",
+    "serve:test": "node tools/serve-test.js",
+    "test:e2e": "node tests/e2e/functional-test.js && node tests/e2e/cat-test.js && node tests/e2e/ai-walkthrough.js && node tests/e2e/fixes-test.js && node tests/e2e/p2-5-test.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

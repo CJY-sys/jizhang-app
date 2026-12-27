@@ -1,0 +1,1 @@
+require("http").createServer((req,res)=>{res.setHeader("Access-Control-Allow-Origin","*");const b=[];req.on("data",c=>b.push(c));req.on("end",()=>{const d=Buffer.concat(b).toString();const m=d.match(/^data:image\/png;base64,(.+)$/);if(m){require("fs").writeFileSync(require("path").join(__dirname,"..",req.url.slice(1)),Buffer.from(m[1],"base64"));}res.end("ok");});}).listen(8124);
