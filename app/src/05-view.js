@@ -1,17 +1,44 @@
   // ---------- 视图切换（顶栏固定，仅下方内容区平移） ----------
   const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, settings: 3, stats: 4, budget: 5, cats: 6 };
   const TAB_FOR_VIEW = { chat: 'chat', ledger: 'ledger', piggy: 'piggy', stats: 'ledger', budget: 'ledger', cats: 'ledger' };
+  const CYCLE_TABS = ['chat', 'ledger', 'piggy'];
   let animating = false;
+  let lastCycleTab = 'chat';
   function activeTabFor(view) { return TAB_FOR_VIEW[view] || null; }
+  // 顶栏三槽循环轮转：当前页居中，左=循环上一页，右=循环下一页
+  function cycleTabSlots(active) {
+    const idx = CYCLE_TABS.indexOf(active);
+    if (idx < 0) return null;
+    return { left: CYCLE_TABS[(idx + CYCLE_TABS.length - 1) % CYCLE_TABS.length], center: CYCLE_TABS[idx], right: CYCLE_TABS[(idx + 1) % CYCLE_TABS.length] };
+  }
+  // 槽位以整个顶栏宽度中心对齐（视觉居中）；动态偏移保证右槽不被右侧齿轮遮挡
+  function layoutCycleTabs() {
+    const nav = $('#top-tabs');
+    if (!nav) return;
+    const w = nav.clientWidth;
+    if (!w) return;
+    const offset = Math.max(68, Math.min(108, w / 2 - 82));
+    const xs = { left: Math.round(w / 2 - offset), center: Math.round(w / 2), right: Math.round(w / 2 + offset) };
+    $$('#top-tabs .page-tab').forEach(tab => {
+      const slot = tab.dataset.slot || 'center';
+      tab.style.setProperty('--tab-x', xs[slot] + 'px');
+    });
+  }
   function renderTabs(previewView) {
     const view = previewView || ui.view;
     const active = activeTabFor(view);
+    if (active) lastCycleTab = active;
+    const base = active || lastCycleTab;
+    const slots = cycleTabSlots(base) || cycleTabSlots('chat');
+    const slotMap = { [slots.left]: 'left', [slots.center]: 'center', [slots.right]: 'right' };
     $$('#top-tabs .page-tab').forEach(s => {
+      s.dataset.slot = slotMap[s.dataset.v] || 'center';
       const on = s.dataset.v === active;
       s.classList.toggle('on', on);
       s.classList.toggle('hl', on);
       if (on) s.setAttribute('aria-current', 'page'); else s.removeAttribute('aria-current');
     });
+    layoutCycleTabs();
     const gear = $('#btn-open-settings');
     if (gear) gear.classList.toggle('on', view === 'settings');
   }

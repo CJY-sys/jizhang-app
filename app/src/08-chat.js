@@ -350,6 +350,18 @@
     const text = input.value.trim();
     const images = ui.pendingImages.slice();
     if (!text && !images.length) return;
+    const quickModeAtSend = !!(ui.quick && ui.quick.mode === 'amounts');
+    // 快捷预设金额模式：纯金额直接按当前选中分类/收入记账；非法金额提示并保留输入；完整聊天句仍走原解析
+    if (text && !images.length && quickModeAtSend && typeof quickLooksLikeAmountInput === 'function' && typeof quickParseCustomAmount === 'function') {
+      if (quickLooksLikeAmountInput(text)) {
+        const amt = quickParseCustomAmount(text);
+        if (!amt) { toast('请输入金额，如 15'); if (typeof syncSendBtn === 'function') syncSendBtn(); return; }
+        input.value = '';
+        if (typeof syncSendBtn === 'function') syncSendBtn();
+        quickRecordFromPreset(amt, null);
+        return;
+      }
+    }
     const ai = state.settings.ai;
     const aiOn = ai.enabled && ai.baseUrl && ai.apiKey && ai.model;
     // “识别后不保存”时图片没有去处：未开 AI 就不发送，提示用户
@@ -365,6 +377,11 @@
       savedImages = stored.fallbackImages.length ? stored.fallbackImages : null;
     }
     addMsg('user', text, null, null, savedImages, imageIds);
+    // 金额模式下改发完整聊天句：发送后复位快捷预设与默认 placeholder，避免残留选中态
+    if (text && quickModeAtSend && typeof quickInitialState === 'function') {
+      ui.quick = quickInitialState();
+      if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
+    }
     // 只发图片时，AI 开启则直接分析；未开启则仅保存到聊天记录
     if (!text && images.length) {
       if (aiOn) {

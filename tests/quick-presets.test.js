@@ -11,7 +11,7 @@ const plain = x => JSON.parse(JSON.stringify(x));
 function loadQuick() {
   const h = loadBoot();
   h.sandbox.WeakMap = WeakMap;
-  for (const f of ['01-cycle.js', '02-sum.js', '08-chat.js', '09a-quick-presets.js']) vm.runInContext(readSrc(f), h.sandbox);
+  for (const f of ['01-cycle.js', '02-sum.js', '05-view.js', '08-chat.js', '09a-quick-presets.js']) vm.runInContext(readSrc(f), h.sandbox);
   const get = expr => vm.runInContext(expr, h.sandbox);
   return { h, get, cats: get('CATEGORIES') };
 }
@@ -90,6 +90,113 @@ test('快捷金额生成记录载荷：支出/收入字段正确，非法金额�
   assert.equal(get('quickPresetRecord')({ mode: 'amounts', type: 'expense', categoryId: 'dining' }, 0, '2026-12-28'), null);
   assert.equal(get('quickPresetRecord')({ mode: 'amounts', type: 'expense', categoryId: 'dining' }, -5, '2026-12-28'), null);
   assert.equal(get('quickPresetRecord')({ mode: 'amounts', type: 'expense', categoryId: 'dining' }, 'abc', '2026-12-28'), null);
+});
+
+test('顶栏三槽循环轮转：当前居中、左侧为循环上一页、右侧为循环下一页', () => {
+  const { get } = loadQuick();
+  assert.deepEqual(plain(get('cycleTabSlots')('chat')), { left: 'piggy', center: 'chat', right: 'ledger' });
+  assert.deepEqual(plain(get('cycleTabSlots')('ledger')), { left: 'chat', center: 'ledger', right: 'piggy' });
+  assert.deepEqual(plain(get('cycleTabSlots')('piggy')), { left: 'ledger', center: 'piggy', right: 'chat' });
+  assert.equal(get('cycleTabSlots')('settings'), null);
+  assert.equal(get('cycleTabSlots')('other'), null);
+  assert.equal(get('activeTabFor')('chat'), 'chat');
+  assert.equal(get('activeTabFor')('ledger'), 'ledger');
+  assert.equal(get('activeTabFor')('piggy'), 'piggy');
+  assert.equal(get('activeTabFor')('settings'), null);
+  assert.equal(get('activeTabFor')('stats'), 'ledger');
+  assert.equal(get('activeTabFor')('budget'), 'ledger');
+  assert.equal(get('activeTabFor')('cats'), 'ledger');
+});
+
+test('动态 placeholder：默认/分类/收入文案、不同变体与收回复位', () => {
+  const { get, cats } = loadQuick();
+  const init = get('quickInitialState')();
+  assert.equal(get('quickPlaceholder')(init), '记一笔，如：午饭 15');
+  const fruit = get('quickPresetSelectCategory')(init, 'fruit', cats);
+  const texts = [0, 1, 2].map(v => get('quickPlaceholder')(fruit, v));
+  assert.deepEqual(plain(texts), ['水果这笔花了多少？', '自定义水果的开销吧', '这次水果花掉多少呢？']);
+  assert.equal(new Set(texts).size, 3);
+  texts.forEach(t => assert.ok(t.includes('水果')));
+  const inc = get('quickPresetSelectIncome')(init);
+  const incTexts = [0, 1, 2].map(v => get('quickPlaceholder')(inc, v));
+  assert.deepEqual(plain(incTexts), ['今天小金库又进了多少呢？', '这笔收入到账了多少？', '收入多少？填个数字吧']);
+  assert.equal(new Set(incTexts).size, 3);
+  // 收回/取消选中后恢复默认
+  assert.equal(get('quickPlaceholder')(get('quickPresetClickIncome')(inc)), '记一笔，如：午饭 15');
+  assert.equal(get('quickPlaceholder')(get('quickPresetClickCategory')(fruit, 'fruit', cats)), '记一笔，如：午饭 15');
+  // 按分类 id 有不同起始偏移，避免所有分类同一句；偏移在 0–2 内
+  for (const id of ['fruit', 'dining', 'transport', 'social']) {
+    const off = get('quickCatPlaceholderOffset')(id);
+    assert.ok(off >= 0 && off <= 2, id);
+  }
+  // 系统/非法分类/缺省状态回到默认
+  assert.equal(get('quickPlaceholder')({ mode: 'amounts', type: 'expense', categoryId: 'uncat' }, 0), '记一笔，如：午饭 15');
+  assert.equal(get('quickPlaceholder')({ mode: 'amounts', type: 'expense', categoryId: 'nope' }, 0), '记一笔，如：午饭 15');
+  assert.equal(get('quickPlaceholder')(null), '记一笔，如：午饭 15');
+});
+
+test('自定义金额解析与拦截判定：支持 15/18.5/¥20，拒绝非法金额，不拦截完整聊天句', () => {
+  const { get } = loadQuick();
+  const parse = get('quickParseCustomAmount');
+  const looks = get('quickLooksLikeAmountInput');
+  assert.equal(parse('15'), 15);
+  assert.equal(parse('18.5'), 18.5);
+  assert.equal(parse('¥20'), 20);
+  assert.equal(parse('￥18.50'), 18.5);
+  assert.equal(parse('20元'), 20);
+  assert.equal(parse('15块'), 15);
+  assert.equal(parse('1,200'), 1200);
+  assert.equal(parse('.5'), 0.5);
+  for (const bad of ['', '0', '-5', '+5', '15.555', 'abc', '15.', '1,23', '¥', 'NaN']) {
+    assert.equal(parse(bad), null, bad);
+  }
+  assert.equal(looks('15'), true);
+  assert.equal(looks('18.5'), true);
+  assert.equal(looks('¥20'), true);
+  assert.equal(looks('¥'), true);
+  assert.equal(looks('15.555'), true);
+  assert.equal(looks('-5'), true);
+  assert.equal(looks('午饭 15'), false);
+  assert.equal(looks('水果 15'), false);
+  assert.equal(looks('abc'), false);
+});
+
+test('自定义金额按选中分类/收入入账：记录/结余/频率正确，记完复位默认 placeholder', () => {
+  const { h, get } = loadQuick();
+  h.normalize({ settings: {}, records: [], chat: [] });
+  const cats = get('CATEGORIES');
+  const init = get('quickInitialState')();
+  const fruit = get('quickPresetSelectCategory')(init, 'fruit', cats);
+  assert.ok(get('quickPlaceholder')(fruit, 0).includes('水果'));
+  const amt = get('quickParseCustomAmount')('18.5');
+  assert.equal(amt, 18.5);
+  const ids = get('addRecords')([get('quickPresetRecord')(fruit, amt, '2026-12-28')]);
+  assert.equal(ids.length, 1);
+  let s = h.getState();
+  assert.equal(s.records.length, 1);
+  assert.equal(s.records[0].type, 'expense');
+  assert.equal(s.records[0].categoryId, 'fruit');
+  assert.equal(s.records[0].amount, 18.5);
+  assert.equal(s.records[0].note, '');
+  assert.equal(get('cycleBalance')('2026-12-28'), -18.5);
+  // 记账后复位状态/placeholder 恢复默认
+  const reset = get('quickPresetClickCategory')(fruit, 'fruit', cats);
+  assert.deepEqual(plain(reset), { mode: 'cats', type: 'expense', categoryId: null });
+  assert.equal(get('quickPlaceholder')(reset), '记一笔，如：午饭 15');
+  assert.equal(plain(get('quickPresetCategories')(s.records, cats).map(c => c.id))[0], 'fruit');
+  // 收入自定义金额
+  const incSt = get('quickPresetSelectIncome')(init);
+  assert.ok(get('quickPlaceholder')(incSt, 0).includes('小金库'));
+  const incAmt = get('quickParseCustomAmount')('¥20');
+  get('addRecords')([get('quickPresetRecord')(incSt, incAmt, '2026-12-28')]);
+  s = h.getState();
+  const last = s.records[s.records.length - 1];
+  assert.equal(last.type, 'income');
+  assert.equal(last.incomeCat, '其他');
+  assert.equal(last.amount, 20);
+  assert.equal(get('cycleBalance')('2026-12-28'), 1.5);
+  assert.equal(get('quickPlaceholder')(get('quickPresetClickIncome')(incSt)), '记一笔，如：午饭 15');
+  assert.equal(get('quickPlaceholder')(get('quickInitialState')()), '记一笔，如：午饭 15');
 });
 
 test('快捷记账经 addRecords 写入：账本/结余/周期一致、高频分类前移、旧数据兼容无新 schema 字段', () => {

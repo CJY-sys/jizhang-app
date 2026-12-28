@@ -1,5 +1,6 @@
   // ---------- 事件绑定 ----------
   $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
+  window.addEventListener('resize', () => { layoutCycleTabs(); renderTabs(); });
   $('#btn-open-settings').onclick = () => show('settings');
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');

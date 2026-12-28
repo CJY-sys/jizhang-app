@@ -1,7 +1,15 @@
   // ---------- 记账页快捷预设：收入固定最左 + 支出分类按使用频率排序 + 预设金额一键记账 ----------
   const QUICK_AMOUNTS = [5, 10, 20, 30, 50, 100];
   const QUICK_PINNED_ORDER = ['dining', 'social']; // 默认：餐饮第一、人情第二，其余按分类默认顺序
+  const QUICK_DEFAULT_PLACEHOLDER = '记一笔，如：午饭 15';
+  const QUICK_INCOME_PLACEHOLDERS = ['今天小金库又进了多少呢？', '这笔收入到账了多少？', '收入多少？填个数字吧'];
+  const QUICK_CAT_PLACEHOLDERS = [
+    name => `${name}这笔花了多少？`,
+    name => `自定义${name}的开销吧`,
+    name => `这次${name}花掉多少呢？`
+  ];
   let quickResetTimer = null;
+  let quickPlaceholderSeq = 0;
 
   function quickInitialState() { return { mode: 'cats', type: 'expense', categoryId: null }; }
   function quickDefaultCategories(categories) {
@@ -49,6 +57,48 @@
     if (!c || c.system) return null;
     return { type: 'expense', amount: amt, categoryId: c.id, date: day, note: '' };
   }
+  // 动态输入框提示：默认/收回时用通用提示；金额模式按分类/收入给自然文案并轮换
+  function quickPlaceholder(st, variant) {
+    if (!st || st.mode !== 'amounts') return QUICK_DEFAULT_PLACEHOLDER;
+    const v = Math.abs(Math.floor(Number(variant) || 0));
+    if (st.type === 'income') return QUICK_INCOME_PLACEHOLDERS[v % QUICK_INCOME_PLACEHOLDERS.length];
+    const c = st.categoryId ? CATEGORY_MAP[st.categoryId] : null;
+    if (!c || c.system) return QUICK_DEFAULT_PLACEHOLDER;
+    return QUICK_CAT_PLACEHOLDERS[v % QUICK_CAT_PLACEHOLDERS.length](c.name);
+  }
+  function quickCatPlaceholderOffset(categoryId) {
+    let h = 0;
+    for (const ch of String(categoryId || '')) h = (h + ch.charCodeAt(0)) % 3;
+    return h;
+  }
+  function quickPlaceholderVariant(st) {
+    if (!st || st.mode !== 'amounts') return 0;
+    return quickPlaceholderSeq + (st.type === 'expense' ? quickCatPlaceholderOffset(st.categoryId) : 0);
+  }
+  function syncQuickPlaceholder() {
+    if (typeof document === 'undefined') return;
+    const input = document.getElementById('chat-input');
+    if (!input) return;
+    const st = ui.quick || quickInitialState();
+    input.placeholder = quickPlaceholder(st, quickPlaceholderVariant(st));
+  }
+  // 自定义金额：支持 15 / 18.5 / ¥20 / 20元 / 1,200 / .5；拒绝 0、负数、超过两位小数、非数字
+  function quickParseCustomAmount(text) {
+    let s = String(text ?? '').trim();
+    if (!s) return null;
+    s = s.replace(/^[¥￥]\s*/, '').replace(/\s*(?:元|块)\s*$/, '').trim();
+    if (!s || /^[+-]/.test(s)) return null;
+    if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(s)) s = s.replace(/,/g, '');
+    else if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(s)) return null;
+    const n = roundMoney(parseFloat(s));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  // 金额模式下判断输入是否属于“金额输入尝试”（含非法数字如 15.555/-5/¥），普通聊天句（如“水果 15”）不拦截
+  function quickLooksLikeAmountInput(text) {
+    const s = String(text ?? '').trim();
+    if (!s) return false;
+    return /^[¥￥]?\s*[+-]?[\d.,]+\s*(?:元|块)?$/.test(s) || /^[¥￥]\s*[+-]?[\d.,]*\s*(?:元|块)?$/.test(s);
+  }
 
   // ---- UI 渲染与动画（收入固定块 + 右侧独立可滚动轨道；FLIP + 进出场 opacity/transform） ----
   function quickPrefersReducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
@@ -94,7 +144,11 @@
     host.innerHTML = incomeHtml + '<span class="qp-sep" aria-hidden="true"></span><div class="qp-rail" id="quick-rail">' + railParts.join('') + '</div>';
     const railEl = host.querySelector('.qp-rail');
     if (railEl) railEl.scrollLeft = 0;
-    host.querySelectorAll('[data-qp]').forEach(btn => { btn.onclick = () => onQuickPresetClick(btn); });
+    host.querySelectorAll('[data-qp]').forEach(btn => {
+      btn.onclick = () => onQuickPresetClick(btn);
+      // 点预设不抢输入框焦点，已聚焦时键盘保持打开、不丢焦点（也不主动弹键盘）
+      btn.onmousedown = e => e.preventDefault();
+    });
     if (doAnim) {
       // 离场标签做短暂 ghost 淡出（限定在右侧轨道内，收入固定块不参与）
       const ghosts = [];
@@ -141,6 +195,7 @@
         }
       });
     }
+    syncQuickPlaceholder();
   }
   function onQuickPresetClick(btn) {
     const kind = btn.dataset.qp;
@@ -148,10 +203,12 @@
     if (kind === 'cat') {
       const next = quickPresetClickCategory(st, btn.dataset.cat, CATEGORIES);
       if (next === st) return;
+      if (next.mode === 'amounts' && !(st.mode === 'amounts' && st.type === 'expense' && st.categoryId === next.categoryId)) quickPlaceholderSeq++;
       ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
     } else if (kind === 'income') {
       const next = quickPresetClickIncome(st);
       if (next === st) return;
+      if (next.mode === 'amounts' && !(st.mode === 'amounts' && st.type === 'income')) quickPlaceholderSeq++;
       ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
     } else if (kind === 'back') {
       ui.quick = quickInitialState(); haptic(12); renderQuickPresets(true);
