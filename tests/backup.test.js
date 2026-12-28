@@ -54,7 +54,7 @@ test('CSV 导出：所有字段加引号并转义引号，逗号/换行不串列
   assert.equal(lines[7], '"2026-12-07","支出","餐饮,外卖","","-7.00",""');
 });
 
-test('备份剔除 AI 与 STT 的 API Key，其余设置保留', async () => {
+test('备份剔除 AI 密钥并剔除旧 STT 字段，其余设置保留', async () => {
   const h = loadBackup(true);
   h.sandbox.todayStr = () => '2026-12-28';
   h.sandbox.exportChatImages = async () => ({});
@@ -63,7 +63,7 @@ test('备份剔除 AI 与 STT 的 API Key，其余设置保留', async () => {
     settings: {
       theme: 'yellow',
       ai: { enabled: true, baseUrl: 'https://ai.example', apiKey: 'secret-ai', model: 'm' },
-      stt: { baseUrl: 'https://stt.example/v1', apiKey: 'secret-stt', model: 'whisper-1', language: 'zh' }
+      stt: { baseUrl: 'https://old-stt.example/v1', apiKey: 'secret-stt', model: 'whisper-1', language: 'zh' }
     },
     chat: []
   };
@@ -72,13 +72,11 @@ test('备份剔除 AI 与 STT 的 API Key，其余设置保留', async () => {
   const jsonText = Buffer.from(h.saved[0].b64, 'base64').toString('utf8');
   assert.equal(jsonText.includes('secret-ai'), false);
   assert.equal(jsonText.includes('secret-stt'), false);
+  assert.equal(jsonText.includes('old-stt.example'), false);
   const obj = JSON.parse(jsonText);
   assert.equal(obj.settings.ai.apiKey, '');
-  assert.equal(obj.settings.stt.apiKey, '');
+  assert.equal('stt' in obj.settings, false);
   assert.equal(obj.settings.ai.baseUrl, 'https://ai.example');
-  assert.equal(obj.settings.stt.baseUrl, 'https://stt.example/v1');
-  assert.equal(obj.settings.stt.model, 'whisper-1');
-  assert.equal(obj.settings.stt.language, 'zh');
   assert.equal(obj.settings.theme, 'yellow');
 });
 

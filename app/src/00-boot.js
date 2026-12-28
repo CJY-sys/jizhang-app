@@ -1,8 +1,5 @@
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
-  // 外接 STT 默认配置：库主可在此预置 endpoint / model / apiKey 让用户开箱即用；默认留空（无真实密钥）。
-  // 安全提示：写进前端包的 Key 可被提取，仅适合库主自有受控场景；用户自填的 Key 只存本机且不写入备份。
-  const STT_DEFAULT_CONFIG = { baseUrl: '', model: '', apiKey: '', language: 'zh' };
   const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
   const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
@@ -35,7 +32,7 @@
       records: [], hiddenCycles: [], ledgers: [], learned: {},
       customCats: [], catKeywords: {},
       piggy: { total: 0, settled: {}, logs: [] },
-      settings: { resetDay: 1, cycleAnchor: null, theme: 'yellow', mode: 'system', darkStart: '22:00', darkEnd: '07:00', hideBalance: false, tipDismissed: null, initialBalance: 0, swipeThreshold: 80, snapPercent: 22, vibrationStrength: 100, progressMode: 'used', statsExcludeTransfer: false, ai: { enabled: false, baseUrl: '', apiKey: '', model: '' }, stt: Object.assign({}, STT_DEFAULT_CONFIG) },
+      settings: { resetDay: 1, cycleAnchor: null, theme: 'yellow', mode: 'system', darkStart: '22:00', darkEnd: '07:00', hideBalance: false, tipDismissed: null, initialBalance: 0, swipeThreshold: 80, snapPercent: 22, vibrationStrength: 100, progressMode: 'used', statsExcludeTransfer: false, ai: { enabled: false, baseUrl: '', apiKey: '', model: '' } },
       chat: [{ id: uid(), role: 'bot', text: '开始记账吧～\n直接发：午饭 15、打车 18.5、工资 8000\n左滑看账本，再左滑看储蓄罐。' }],
       lastAction: null
     };
@@ -113,15 +110,8 @@
       apiKey: String(rawAi.apiKey ?? '').trim(),
       model: String(rawAi.model ?? '').trim()
     };
-    // 外接 STT 配置（旧数据缺字段自动补默认；库主内置默认值作兜底）
-    const rawStt = rawSettings.stt && typeof rawSettings.stt === 'object' && !Array.isArray(rawSettings.stt) ? rawSettings.stt : {};
-    const sttPick = (v, d) => { const x = String(v ?? '').trim(); return x || String(d ?? '').trim(); };
-    s.stt = {
-      baseUrl: sttPick(rawStt.baseUrl, STT_DEFAULT_CONFIG.baseUrl),
-      model: sttPick(rawStt.model, STT_DEFAULT_CONFIG.model),
-      apiKey: sttPick(rawStt.apiKey, STT_DEFAULT_CONFIG.apiKey),
-      language: rawStt.language === undefined || rawStt.language === null ? String(STT_DEFAULT_CONFIG.language ?? 'zh') : String(rawStt.language).trim()
-    };
+    // STT 已改为内置配置（app/src/08a-stt-builtin.js），用户设置里不再保存任何 STT 接口/密钥；旧数据里的 stt 字段丢弃
+    delete s.stt;
     state.settings = s;
 
     // ---- 自建大类：ID 安全化、名称长度/重名、图标与颜色白名单 ----

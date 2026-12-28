@@ -12,12 +12,13 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     toast('已导出');
   }
-  // 备份用设置副本：AI / STT 的 API Key 都不随备份落盘/外发
+  // 备份用设置副本：AI Key 不随备份落盘/外发；旧数据若残留 stt 字段也整体剔除（STT 已内置，不进设置/备份）
   function backupSafeSettings(settings) {
     const s = settings && typeof settings === 'object' ? settings : {};
     const ai = Object.assign({}, s.ai && typeof s.ai === 'object' && !Array.isArray(s.ai) ? s.ai : {}, { apiKey: '' });
-    const stt = Object.assign({}, s.stt && typeof s.stt === 'object' && !Array.isArray(s.stt) ? s.stt : {}, { apiKey: '' });
-    return Object.assign({}, s, { ai, stt });
+    const out = Object.assign({}, s, { ai });
+    delete out.stt;
+    return out;
   }
   // 导出含聊天图片（存在 IndexedDB 里），导入时原样写回
   async function exportJson() {
@@ -76,13 +77,10 @@
           try {
             const clean = Object.assign({}, data); delete clean.media;
             const localKey = prevState.settings?.ai?.apiKey || '';
-            const localSttKey = prevState.settings?.stt?.apiKey || '';
             state = clean;
             // 新版备份默认不带 Key；本机已有 Key 时保留，避免导出/导入后要重新填
             if (!state.settings.ai || typeof state.settings.ai !== 'object' || Array.isArray(state.settings.ai)) state.settings.ai = {};
             if (!state.settings.ai.apiKey && localKey) state.settings.ai.apiKey = localKey;
-            if (!state.settings.stt || typeof state.settings.stt !== 'object' || Array.isArray(state.settings.stt)) state.settings.stt = {};
-            if (!state.settings.stt.apiKey && localSttKey) state.settings.stt.apiKey = localSttKey;
             // 先在内存里完整校验/规范化，再动本机数据与图片库
             const report = normalizeState();
             // 清空本机图片库，再按备份恢复；旧版备份（图片直存在消息里）由迁移逻辑转存

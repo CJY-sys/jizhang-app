@@ -52,6 +52,8 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
+        // 页面只加载本地资产；允许本地资产页跨域 fetch 内置 STT（阿里云 NLS）与可选 AI HTTPS 接口（避免 WebView CORS 限制）
+        s.setAllowUniversalAccessFromFileURLs(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         // 跟随系统字体大小（限制在 85%–200%，避免极端值把布局撑坏）
         int fontZoom = Math.round(getResources().getConfiguration().fontScale * 100);
