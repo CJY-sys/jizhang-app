@@ -17,13 +17,13 @@
   }
   const go = (v, dir) => { haptic(30); show(v, dir); };
 
-  const MAIN_VIEWS = ['chat', 'ledger', 'piggy', 'settings'];
+  const MAIN_VIEWS = ['chat', 'ledger', 'piggy'];
   let touchX = 0, touchY = 0, touchStartTime = 0, touching = false;
   let dragging = false, dragFrom = null, dragTo = null, dragTarget = '', dragDir = 0, dragDx = 0;
   let dragPreviewTarget = '';
   let suppressClick = false;
 
-  // 循环：记账 → 账本 → 储蓄罐 → 设置 → 记账（右滑反向）
+  // 循环：记账 → 账本 → 储蓄罐 → 记账（右滑反向；设置由顶栏齿轮打开，不参与滑动循环）
   function dragDestination(view, dx) {
     const i = MAIN_VIEWS.indexOf(view);
     if (i < 0) return null;
@@ -50,7 +50,7 @@
   function updateDragPreview(target) {
     if (dragPreviewTarget === target) return;
     dragPreviewTarget = target;
-    renderTabs(target, false);
+    renderTabs(target);
   }
   function moveDrag(dx) {
     const w = pageWidth(dragFrom);
@@ -60,7 +60,7 @@
     dragDx = Math.max(-w, Math.min(w, dx * gain));
     dragFrom.style.transform = `translateX(${dragDx}px)`;
     dragTo.style.transform = `translateX(${dragDir * w + dragDx}px)`;
-    // 拖动越过吸附阈值就实时把顶栏高亮/居中切到目标页；拉回阈值内恢复当前页
+    // 拖动越过吸附阈值就实时把顶栏高亮切到目标页；拉回阈值内恢复当前页
     const threshold = w * (state.settings.snapPercent || 22) / 100;
     updateDragPreview(Math.abs(dragDx) >= threshold ? dragTarget : ui.view);
   }
@@ -83,8 +83,8 @@
     from.style.transition = tr; to.style.transition = tr;
     from.style.transform = `translateX(${commit ? -dir * w : 0}px)`;
     to.style.transform = `translateX(${commit ? 0 : dir * w}px)`;
-    if (commit) { ui.view = target; renderTabs(undefined, true); haptic(30); }
-    else renderTabs(undefined, false);
+    if (commit) { ui.view = target; renderTabs(); haptic(30); }
+    else renderTabs();
     dragPreviewTarget = '';
     setTimeout(() => {
       from.classList.remove('anim');

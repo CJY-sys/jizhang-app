@@ -823,36 +823,20 @@
 
   // ---------- 视图切换（顶栏固定，仅下方内容区平移） ----------
   const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, settings: 3, stats: 4, budget: 5, cats: 6 };
-  const TAB_FOR_VIEW = { chat: 'chat', ledger: 'ledger', piggy: 'piggy', settings: 'settings', stats: 'ledger', budget: 'ledger', cats: 'ledger' };
+  const TAB_FOR_VIEW = { chat: 'chat', ledger: 'ledger', piggy: 'piggy', stats: 'ledger', budget: 'ledger', cats: 'ledger' };
   let animating = false;
-  function activeTabFor(view) { return TAB_FOR_VIEW[view] || 'chat'; }
-  function layoutTopbarRail() {
-    const rail = $('#top-tabs');
-    if (!rail) return;
-    const pad = Math.max(0, rail.clientWidth / 2) + 'px';
-    if (rail.style.paddingLeft !== pad) { rail.style.paddingLeft = pad; rail.style.paddingRight = pad; }
-  }
-  function centerActiveTab(active, smooth) {
-    const rail = $('#top-tabs');
-    if (!rail) return;
-    const tab = rail.querySelector(`.page-tab[data-v="${active}"]`);
-    if (!tab) return;
-    const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
-    const target = Math.min(max, Math.max(0, tab.offsetLeft + tab.offsetWidth / 2 - rail.clientWidth / 2));
-    if (Math.abs(rail.scrollLeft - target) <= 1) return;
-    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const behavior = smooth && !reduce ? 'smooth' : 'auto';
-    if (rail.scrollTo) rail.scrollTo({ left: target, behavior }); else rail.scrollLeft = target;
-  }
-  function renderTabs(previewView, smooth) {
-    const active = activeTabFor(previewView || ui.view);
+  function activeTabFor(view) { return TAB_FOR_VIEW[view] || null; }
+  function renderTabs(previewView) {
+    const view = previewView || ui.view;
+    const active = activeTabFor(view);
     $$('#top-tabs .page-tab').forEach(s => {
       const on = s.dataset.v === active;
       s.classList.toggle('on', on);
       s.classList.toggle('hl', on);
       if (on) s.setAttribute('aria-current', 'page'); else s.removeAttribute('aria-current');
     });
-    centerActiveTab(active, smooth !== false);
+    const gear = $('#btn-open-settings');
+    if (gear) gear.classList.toggle('on', view === 'settings');
   }
   function renderView(view) {
     if (view !== 'piggy') stopPiggyAnim();
@@ -871,7 +855,7 @@
     const from = $('.view.active'), to = $(`#view-${view}`);
     if (!to || from === to || animating) { if (from === to) { /* 同页只刷新 */ } else return; }
     ui.view = view;
-    renderTabs(undefined, true);
+    renderTabs();
     renderView(view);
     if (!from || from === to) { to.classList.add('active'); return; }
     const dir = forceDir || (VIEW_ORDER[view] >= VIEW_ORDER[from.id.replace('view-', '')] ? 1 : -1);
@@ -1556,7 +1540,7 @@
     $$('#flow-list .flow-day-head .date').forEach(el => el.onclick = () => { ui.flowSearch = el.dataset.day; $('#flow-search').value = el.dataset.day; renderFlow(cycleRecords(activeCycle())); });
   }
 
-  // ---------- 记账页快捷预设：收入置顶 + 支出分类按使用频率排序 + 预设金额一键记账 ----------
+  // ---------- 记账页快捷预设：收入固定最左 + 支出分类按使用频率排序 + 预设金额一键记账 ----------
   const QUICK_AMOUNTS = [5, 10, 20, 30, 50, 100];
   const QUICK_PINNED_ORDER = ['dining', 'social']; // 默认：餐饮第一、人情第二，其余按分类默认顺序
   let quickResetTimer = null;
@@ -1587,6 +1571,15 @@
     return { mode: 'amounts', type: 'expense', categoryId: c.id };
   }
   function quickPresetSelectIncome(st) { return { mode: 'amounts', type: 'income', categoryId: null }; }
+  // 点击分类/收入：已选中的再次点击收回分类列表；未选中则进入对应金额模式（含收入↔分类互切）
+  function quickPresetClickCategory(st, categoryId, categories) {
+    if (st && st.mode === 'amounts' && st.type === 'expense' && st.categoryId === categoryId) return quickInitialState();
+    return quickPresetSelectCategory(st, categoryId, categories);
+  }
+  function quickPresetClickIncome(st) {
+    if (st && st.mode === 'amounts' && st.type === 'income') return quickInitialState();
+    return quickPresetSelectIncome(st);
+  }
   // 生成传给 addRecords 的记录载荷；分类/金额非法返回 null，不绕过 addRecords/normalize/储蓄罐对账
   function quickPresetRecord(st, amount, date) {
     const raw = Number(amount);
@@ -1599,7 +1592,7 @@
     return { type: 'expense', amount: amt, categoryId: c.id, date: day, note: '' };
   }
 
-  // ---- UI 渲染与动画（FLIP + 进出场 opacity/transform） ----
+  // ---- UI 渲染与动画（收入固定块 + 右侧独立可滚动轨道；FLIP + 进出场 opacity/transform） ----
   function quickPrefersReducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
   function quickHost() { return typeof document !== 'undefined' ? document.getElementById('quick-presets') : null; }
   function refreshQuickPresets(animate) {
@@ -1608,7 +1601,7 @@
   }
   function quickCaptureRects(host) {
     const map = new Map();
-    host.querySelectorAll('[data-qp-key]').forEach(el => {
+    host.querySelectorAll('[data-qp-key]:not(.qp-ghost)').forEach(el => {
       const r = el.getBoundingClientRect();
       map.set(el.dataset.qpKey, { left: r.left, top: r.top, width: r.width, height: r.height, html: el.outerHTML });
     });
@@ -1620,33 +1613,36 @@
     const reduced = quickPrefersReducedMotion();
     const doAnim = animate !== false && !reduced;
     const prev = doAnim ? quickCaptureRects(host) : null;
-    const hostRect = host.getBoundingClientRect();
-    const prevScroll = host.scrollLeft;
+    const prevRailEl = host.querySelector('.qp-rail');
+    const prevRailScroll = prevRailEl ? prevRailEl.scrollLeft : 0;
     if (!ui.quick) ui.quick = quickInitialState();
     const st = ui.quick;
     const cats = quickPresetCategories(state.records, CATEGORIES);
-    const parts = [], keys = new Set();
-    const add = (key, html) => { keys.add(key); parts.push(html); };
+    const keys = new Set(['income']);
+    const railParts = [];
+    const add = (key, html) => { keys.add(key); railParts.push(html); };
     const incomeOn = st.mode === 'amounts' && st.type === 'income';
-    add('income', `<button type="button" class="qp-chip qp-income${incomeOn ? ' on' : ''}" data-qp-key="income" data-qp="income" aria-pressed="${incomeOn}">${iconSvg('income', 18)}<span>收入</span></button>`);
-    parts.push('<span class="qp-sep" aria-hidden="true"></span>');
+    const incomeHtml = `<button type="button" class="qp-chip qp-income${incomeOn ? ' on' : ''}" data-qp-key="income" data-qp="income" aria-pressed="${incomeOn}">${iconSvg('income', 18)}<span>收入</span></button>`;
     if (st.mode === 'cats') {
       cats.forEach((c, i) => add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat" style="--qp-i:${i}" data-qp-key="cat:${esc(c.id)}" data-qp="cat" data-cat="${esc(c.id)}">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`));
     } else {
       if (st.type === 'expense') {
         const c = catOf(st.categoryId);
         add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat on" data-qp-key="cat:${esc(c.id)}" data-qp="back" data-cat="${esc(c.id)}" title="返回分类列表" aria-label="${esc(c.name)}，点击返回分类列表">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`);
-        parts.push('<span class="qp-sep qp-sep-soft" aria-hidden="true"></span>');
+        railParts.push('<span class="qp-sep qp-sep-soft" aria-hidden="true"></span>');
       }
       QUICK_AMOUNTS.forEach((amt, i) => add('amt:' + amt, `<button type="button" class="qp-chip qp-amt" style="--qp-i:${i}" data-qp-key="amt:${amt}" data-qp="amt" data-amt="${amt}" aria-label="记 ${amt} 元">¥${amt}</button>`));
     }
-    host.innerHTML = parts.join('');
-    host.scrollLeft = 0;
-    // 离场标签做短暂 ghost 淡出，避免直接跳变
-    if (prev) {
+    host.innerHTML = incomeHtml + '<span class="qp-sep" aria-hidden="true"></span><div class="qp-rail" id="quick-rail">' + railParts.join('') + '</div>';
+    const railEl = host.querySelector('.qp-rail');
+    if (railEl) railEl.scrollLeft = 0;
+    host.querySelectorAll('[data-qp]').forEach(btn => { btn.onclick = () => onQuickPresetClick(btn); });
+    if (doAnim) {
+      // 离场标签做短暂 ghost 淡出（限定在右侧轨道内，收入固定块不参与）
       const ghosts = [];
       prev.forEach((old, key) => { if (!keys.has(key)) ghosts.push(old); });
-      if (ghosts.length) {
+      if (railEl && ghosts.length) {
+        const rRect = railEl.getBoundingClientRect();
         const frag = document.createDocumentFragment();
         ghosts.forEach(old => {
           const wrap = document.createElement('div');
@@ -1654,21 +1650,18 @@
           const el = wrap.firstElementChild;
           if (!el) return;
           el.classList.add('qp-ghost');
-          el.style.left = (old.left - hostRect.left + prevScroll) + 'px';
-          el.style.top = (old.top - hostRect.top) + 'px';
+          el.style.left = (old.left - rRect.left + prevRailScroll) + 'px';
+          el.style.top = (old.top - rRect.top) + 'px';
           el.style.width = old.width + 'px';
           el.style.height = old.height + 'px';
           el.style.margin = '0';
           frag.appendChild(el);
         });
-        host.appendChild(frag);
-        requestAnimationFrame(() => { if (host.isConnected) host.querySelectorAll('.qp-ghost').forEach(el => el.classList.add('out')); });
-        setTimeout(() => { if (host.isConnected) host.querySelectorAll('.qp-ghost').forEach(el => el.remove()); }, 220);
+        railEl.appendChild(frag);
+        requestAnimationFrame(() => { if (railEl.isConnected) railEl.querySelectorAll('.qp-ghost').forEach(el => el.classList.add('out')); });
+        setTimeout(() => { if (railEl.isConnected) railEl.querySelectorAll('.qp-ghost').forEach(el => el.remove()); }, 220);
       }
-    }
-    host.querySelectorAll('[data-qp]').forEach(btn => { btn.onclick = () => onQuickPresetClick(btn); });
-    if (doAnim) {
-      host.querySelectorAll('[data-qp-key]').forEach(el => {
+      host.querySelectorAll('[data-qp-key]:not(.qp-ghost)').forEach(el => {
         const key = el.dataset.qpKey, old = prev.get(key);
         if (old) {
           const now = el.getBoundingClientRect();
@@ -1695,12 +1688,13 @@
     const kind = btn.dataset.qp;
     const st = ui.quick || quickInitialState();
     if (kind === 'cat') {
-      const next = quickPresetSelectCategory(st, btn.dataset.cat, CATEGORIES);
+      const next = quickPresetClickCategory(st, btn.dataset.cat, CATEGORIES);
       if (next === st) return;
-      ui.quick = next; haptic(18); renderQuickPresets(true);
+      ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
     } else if (kind === 'income') {
-      if (st.mode === 'amounts' && st.type === 'income') return;
-      ui.quick = quickPresetSelectIncome(st); haptic(18); renderQuickPresets(true);
+      const next = quickPresetClickIncome(st);
+      if (next === st) return;
+      ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
     } else if (kind === 'back') {
       ui.quick = quickInitialState(); haptic(12); renderQuickPresets(true);
     } else if (kind === 'amt') {
@@ -2887,13 +2881,13 @@
   }
   const go = (v, dir) => { haptic(30); show(v, dir); };
 
-  const MAIN_VIEWS = ['chat', 'ledger', 'piggy', 'settings'];
+  const MAIN_VIEWS = ['chat', 'ledger', 'piggy'];
   let touchX = 0, touchY = 0, touchStartTime = 0, touching = false;
   let dragging = false, dragFrom = null, dragTo = null, dragTarget = '', dragDir = 0, dragDx = 0;
   let dragPreviewTarget = '';
   let suppressClick = false;
 
-  // 循环：记账 → 账本 → 储蓄罐 → 设置 → 记账（右滑反向）
+  // 循环：记账 → 账本 → 储蓄罐 → 记账（右滑反向；设置由顶栏齿轮打开，不参与滑动循环）
   function dragDestination(view, dx) {
     const i = MAIN_VIEWS.indexOf(view);
     if (i < 0) return null;
@@ -2920,7 +2914,7 @@
   function updateDragPreview(target) {
     if (dragPreviewTarget === target) return;
     dragPreviewTarget = target;
-    renderTabs(target, false);
+    renderTabs(target);
   }
   function moveDrag(dx) {
     const w = pageWidth(dragFrom);
@@ -2930,7 +2924,7 @@
     dragDx = Math.max(-w, Math.min(w, dx * gain));
     dragFrom.style.transform = `translateX(${dragDx}px)`;
     dragTo.style.transform = `translateX(${dragDir * w + dragDx}px)`;
-    // 拖动越过吸附阈值就实时把顶栏高亮/居中切到目标页；拉回阈值内恢复当前页
+    // 拖动越过吸附阈值就实时把顶栏高亮切到目标页；拉回阈值内恢复当前页
     const threshold = w * (state.settings.snapPercent || 22) / 100;
     updateDragPreview(Math.abs(dragDx) >= threshold ? dragTarget : ui.view);
   }
@@ -2953,8 +2947,8 @@
     from.style.transition = tr; to.style.transition = tr;
     from.style.transform = `translateX(${commit ? -dir * w : 0}px)`;
     to.style.transform = `translateX(${commit ? 0 : dir * w}px)`;
-    if (commit) { ui.view = target; renderTabs(undefined, true); haptic(30); }
-    else renderTabs(undefined, false);
+    if (commit) { ui.view = target; renderTabs(); haptic(30); }
+    else renderTabs();
     dragPreviewTarget = '';
     setTimeout(() => {
       from.classList.remove('anim');
@@ -3017,7 +3011,7 @@
 
   // ---------- 事件绑定 ----------
   $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
-  window.addEventListener('resize', () => { layoutTopbarRail(); renderTabs(undefined, false); });
+  $('#btn-open-settings').onclick = () => show('settings');
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');
   $('#btn-cats-back').onclick = () => show('budget');
@@ -3102,10 +3096,10 @@
   await initImageStore();
   await migrateChatImages();
   applyTheme();
-  layoutTopbarRail();
-  renderTabs(undefined, false);
+  renderTabs();
   settlePiggy();
   save(); // 首次启动/迁移后立即落盘规范化状态，后续测试与下次启动读到同一份数据
+  $('#btn-open-settings').innerHTML = uiIcon('settings', 24);
   $('#btn-stats-back').innerHTML = uiIcon('back', 24);
   $('#btn-settings-back').innerHTML = uiIcon('back', 24);
   $('#btn-budget-back').innerHTML = uiIcon('back', 24);

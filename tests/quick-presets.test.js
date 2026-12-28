@@ -64,6 +64,21 @@ test('点击分类/收入的模式切换：分类→金额、收入→金额、�
   assert.deepEqual(plain(back), { mode: 'amounts', type: 'expense', categoryId: 'fruit' });
 });
 
+test('点击收回与互切：点收入再点收入退回、点分类再点分类退回、收入↔分类互切', () => {
+  const { get, cats } = loadQuick();
+  const init = get('quickInitialState')();
+  const inc = get('quickPresetClickIncome')(init);
+  assert.deepEqual(plain(inc), { mode: 'amounts', type: 'income', categoryId: null });
+  assert.deepEqual(plain(get('quickPresetClickIncome')(inc)), { mode: 'cats', type: 'expense', categoryId: null });
+  const cat = get('quickPresetClickCategory')(init, 'dining', cats);
+  assert.deepEqual(plain(cat), { mode: 'amounts', type: 'expense', categoryId: 'dining' });
+  assert.deepEqual(plain(get('quickPresetClickCategory')(cat, 'dining', cats)), { mode: 'cats', type: 'expense', categoryId: null });
+  assert.deepEqual(plain(get('quickPresetClickCategory')(inc, 'fruit', cats)), { mode: 'amounts', type: 'expense', categoryId: 'fruit' });
+  assert.deepEqual(plain(get('quickPresetClickIncome')(cat)), { mode: 'amounts', type: 'income', categoryId: null });
+  assert.deepEqual(plain(get('quickPresetClickCategory')(cat, 'transport', cats)), { mode: 'amounts', type: 'expense', categoryId: 'transport' });
+  assert.equal(get('quickPresetClickCategory')(cat, 'uncat', cats), cat);
+});
+
 test('快捷金额生成记录载荷：支出/收入字段正确，非法金额或未选分类返回 null', () => {
   const { get } = loadQuick();
   const expense = get('quickPresetRecord')({ mode: 'amounts', type: 'expense', categoryId: 'dining' }, 20, '2026-12-28');

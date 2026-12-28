@@ -15,14 +15,14 @@
 <body data-theme="yellow" data-mode="light" style="background:#F6F6F6">
 <div id="app">
 
-  <!-- 固定顶栏：记账 / 账本 / 储蓄罐 / 设置；选中标签始终居中，只滑动下方内容区 -->
+  <!-- 固定顶栏：左侧三标签（记账/账本/储蓄罐）固定不动，右侧常驻齿轮打开设置；只滑动下方内容区 -->
   <header class="app-topbar">
     <nav class="page-tabs" id="top-tabs" aria-label="主导航">
       <button class="page-tab on hl" type="button" data-v="chat" aria-current="page">记账</button>
       <button class="page-tab" type="button" data-v="ledger">账本</button>
       <button class="page-tab" type="button" data-v="piggy">储蓄罐</button>
-      <button class="page-tab" type="button" data-v="settings">设置</button>
     </nav>
+    <button class="icon-btn gear-btn" type="button" id="btn-open-settings" aria-label="设置"></button>
   </header>
 
   <div id="view-port">
@@ -89,10 +89,11 @@
       <div class="piggy-scroll" id="piggy-scroll"></div>
     </section>
 
-    <!-- 设置页（设置已是固定顶栏标签，这里只保留返回按钮，避免重复标题） -->
+    <!-- 设置页（由固定顶栏右侧齿轮打开，返回按钮回账本） -->
     <section id="view-settings" class="view">
-      <div class="subbar subbar-back">
+      <div class="subbar">
         <button class="icon-btn" id="btn-settings-back" aria-label="返回"></button>
+        <h1><span class="hl">设置</span></h1><span class="subbar-spacer"></span>
       </div>
       <div class="settings-scroll" id="settings-scroll"></div>
     </section>

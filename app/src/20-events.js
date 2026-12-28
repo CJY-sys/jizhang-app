@@ -1,6 +1,6 @@
   // ---------- 事件绑定 ----------
   $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
-  window.addEventListener('resize', () => { layoutTopbarRail(); renderTabs(undefined, false); });
+  $('#btn-open-settings').onclick = () => show('settings');
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');
   $('#btn-cats-back').onclick = () => show('budget');
@@ -85,10 +85,10 @@
   await initImageStore();
   await migrateChatImages();
   applyTheme();
-  layoutTopbarRail();
-  renderTabs(undefined, false);
+  renderTabs();
   settlePiggy();
   save(); // 首次启动/迁移后立即落盘规范化状态，后续测试与下次启动读到同一份数据
+  $('#btn-open-settings').innerHTML = uiIcon('settings', 24);
   $('#btn-stats-back').innerHTML = uiIcon('back', 24);
   $('#btn-settings-back').innerHTML = uiIcon('back', 24);
   $('#btn-budget-back').innerHTML = uiIcon('back', 24);

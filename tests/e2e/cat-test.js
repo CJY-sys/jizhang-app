@@ -56,7 +56,7 @@ let page;
     ok('预算管理页有分类管理按钮', await page.locator('#set-cats #b-cats').count() === 1);
     await shot('0-budget-groups');
     await page.click('#btn-budget-back'); await page.waitForTimeout(350);
-    await page.click('.page-tab[data-v="settings"]'); await page.waitForTimeout(350);
+    await page.click('#btn-open-settings'); await page.waitForTimeout(350);
     ok('设置页已移除分类入口', await page.locator('#s-cats').count() === 0);
     await page.click('#btn-settings-back'); await page.waitForTimeout(350);
     await page.click('#btn-budget-mgr'); await page.waitForTimeout(350);
@@ -217,7 +217,7 @@ let page;
     await page.click('#btn-stats-back'); await page.waitForTimeout(350);
 
     // ---------- 10. 备份导出 → 清空 → 导入 ----------
-    await page.click('.page-tab[data-v="settings"]'); await page.waitForTimeout(350);
+    await page.click('#btn-open-settings'); await page.waitForTimeout(350);
     const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#s-export')]);
     const file = path.join(SHOTS, 'backup.json');
     await dl.saveAs(file);
@@ -262,7 +262,7 @@ let page;
     ok('“手机壳 30” 同样归数码', r.categoryId === digitalId, r.categoryId);
 
     // ---------- 13. 深色模式 ----------
-    await page.click('.page-tab[data-v="settings"]'); await page.waitForTimeout(350);
+    await page.click('#btn-open-settings'); await page.waitForTimeout(350);
     await page.selectOption('#s-mode', 'dark'); await page.waitForTimeout(200);
     await openCats();
     await page.click('#cm-presets'); await page.waitForTimeout(250);

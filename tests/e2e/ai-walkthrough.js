@@ -80,7 +80,7 @@ const mock = http.createServer((req, res) => {
     ok('本地记账不受影响（午饭 15 已入账）', localOk);
 
     // 进入设置页
-    await page.evaluate(() => document.querySelector('.page-tab[data-v="settings"]').click());
+    await page.evaluate(() => document.querySelector('#btn-open-settings').click());
     await page.waitForTimeout(450);
 
     // 1) 整行布局 + 输入框 48px + 获取模型横排
@@ -268,7 +268,7 @@ const mock = http.createServer((req, res) => {
     }
 
     // 7.4 分页模型列表：不能只取第一页，也不能被 100 条截断
-    await page.evaluate(() => document.querySelector('.page-tab[data-v="settings"]').click());
+    await page.evaluate(() => document.querySelector('#btn-open-settings').click());
     await page.waitForTimeout(450);
     await page.evaluate(() => {
       const url = document.querySelector('#s-ai-url');
@@ -296,7 +296,7 @@ const mock = http.createServer((req, res) => {
 
     // 8) 320px 超窄屏回归（分屏/小窗场景）
     await page.setViewportSize({ width: 320, height: 700 });
-    await page.evaluate(() => { document.querySelector('.page-tab[data-v="settings"]').click(); });
+    await page.evaluate(() => { document.querySelector('#btn-open-settings').click(); });
     await page.waitForTimeout(450);
     await page.evaluate(() => document.querySelector('.ai-group').scrollIntoView({ block: 'start' }));
     await page.waitForTimeout(150);
