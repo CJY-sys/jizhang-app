@@ -1485,22 +1485,22 @@
     return CATEGORIES.filter(c => !c.system).map(c => c.id).sort((a, b) => (count[b] || 0) - (count[a] || 0)).slice(0, n);
   }
 
-  // ---------- 内置 STT 配置（阿里云智能语音交互 NLS，录音文件识别极速版 FlashRecognizer） ----------
+  // ---------- 内置 STT 配置（阿里云智能语音交互 NLS 一句话识别 RESTful API /stream/v1/asr） ----------
   // 用户无需在设置里填写任何 STT 接口/密钥。以下仅做轻量混淆（分段 XOR + Base64），只防 casual 浏览，
   // 不是强加密；前端包可被拆包/逆向是已知取舍，切勿将明文凭证写入报告/日志/提示/提交信息。
   // 维护方式：用 `node tools/stt-protect.js "<值>"` 生成分段数组替换下面 STT_BUILTIN_OBF 对应项；
-  // 当前已内置 NLS AccessKey ID/Secret；AppKey 尚未提供（为空，需在阿里云智能语音交互控制台创建项目后填入编码分段）。
+  // 已内置 NLS AccessKey ID/Secret/AppKey；识别接口使用支持免费试用的一句话识别（≤1 分钟、WAV 16k、X-NLS-Token 头）。
   const STT_OBF_KEY = [0x5A, 0x9C, 0x33, 0xE1, 0x7B, 0x42, 0xD4, 0x18];
   const STT_BUILTIN_OBF = {
     akId: ["PfpL6Ak=","eLcTdYM=","N/5GvDw=","tItu7xU=","uYlWtQ=="],
     akSecret: ["Pp1l9F8=","fvITQb4=","Jctvjy0=","y6lUySs=","+p185+g=","IKFdp/0="],
-    appKey: []
+    appKey: ["PcMz90k=","fbASe5o=","F99NiDU=","1g=="]
   };
   const STT_BUILTIN_META = {
     provider: 'aliyun-nls',
     region: 'cn-shanghai',
     tokenEndpoint: 'https://nls-meta.cn-shanghai.aliyuncs.com/',
-    recognizerEndpoint: 'https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/FlashRecognizer',
+    recognizerEndpoint: 'https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr',
     format: 'wav',
     sampleRate: 16000
   };
@@ -2038,7 +2038,7 @@
     else $('#l-cancel').onclick = closeModal;
   }
 
-  // ---------- 内置阿里云 NLS 语音识别（录音文件识别极速版 FlashRecognizer）+ 录音按钮 ----------
+  // ---------- 内置阿里云 NLS 语音识别（一句话识别 RESTful API /stream/v1/asr，≤1 分钟，支持免费试用）+ 录音按钮 ----------
   const STT_MAX_RECORD_MS = 60000;            // 单次最长录音 60 秒（到时自动停止并识别）
   const STT_MAX_BYTES = 5 * 1024 * 1024;      // 录音安全上限 5MB
   const STT_REQUEST_TIMEOUT_MS = 30000;       // 获取 token + 识别整体超时 30 秒
@@ -2062,7 +2062,7 @@
   let sttPermissionTimer = null;
   let sttTokenCache = { token: '', expireAt: 0 };
 
-  // ---- 纯函数：阿里云 RPC 签名 / CreateToken / FlashRecognizer / WAV / 状态机 ----
+  // ---- 纯函数：阿里云 RPC 签名 / CreateToken / 一句话识别 /stream/v1/asr / WAV / 状态机 ----
   function sttPercentEncode(s) {
     return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '%20');
   }
@@ -2161,12 +2161,11 @@
   function sttTokenStillValid(cache, nowSec) {
     return !!(cache && cache.token && Number.isFinite(Number(cache.expireAt)) && Number(cache.expireAt) > Number(nowSec) + 60);
   }
-  function sttBuildRecognizerUrl(cfg, token, format, sampleRate) {
+  function sttBuildRecognizerUrl(cfg, format, sampleRate) {
     const c = cfg || {};
     const base = String(c.recognizerEndpoint || '');
     const q = [
       'appkey=' + sttPercentEncode(c.appKey),
-      'token=' + sttPercentEncode(token),
       'format=' + sttPercentEncode(format || c.format || 'wav'),
       'sample_rate=' + sttPercentEncode(sampleRate || c.sampleRate || 16000)
     ].join('&');
@@ -2174,9 +2173,9 @@
   }
   function sttBuildRecognizerRequest(cfg, token, audioBytes, signal) {
     return {
-      url: sttBuildRecognizerUrl(cfg, token, cfg && cfg.format, (cfg && cfg.sampleRate) || STT_TARGET_SAMPLE_RATE),
+      url: sttBuildRecognizerUrl(cfg, cfg && cfg.format, (cfg && cfg.sampleRate) || STT_TARGET_SAMPLE_RATE),
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: { 'Content-Type': 'application/octet-stream', 'X-NLS-Token': String(token || '') },
       body: audioBytes,
       signal: signal || undefined
     };
@@ -2189,8 +2188,8 @@
     if (c === 'bad_response') return '语音识别服务暂不可用，请稍后再试';
     return '语音识别服务暂不可用，请稍后再试';
   }
-  // FlashRecognizer 响应：status 20000000 成功，文本位于 flash_result.sentences[].text（不从 result 读）
-  function sttParseFlashResponse(bodyText) {
+  // 一句话识别 /stream/v1/asr 响应：status 20000000 成功，文本位于 result
+  function sttParseAsrResponse(bodyText) {
     let data;
     try { data = JSON.parse(String(bodyText == null ? '' : bodyText)); } catch (e) { return { ok: false, code: 'bad_response', message: sttNlsStatusMessage('bad_response') }; }
     if (!data || typeof data !== 'object') return { ok: false, code: 'bad_response', message: sttNlsStatusMessage('bad_response') };
@@ -2198,8 +2197,7 @@
       const code = data.status == null ? 'status_error' : String(data.status);
       return { ok: false, code, message: sttNlsStatusMessage(code) };
     }
-    const sentences = data.flash_result && Array.isArray(data.flash_result.sentences) ? data.flash_result.sentences : [];
-    const text = sentences.map(s => s && typeof s.text === 'string' ? s.text : '').join('').trim();
+    const text = typeof data.result === 'string' ? data.result.trim() : '';
     if (!text) return { ok: false, code: 'empty', message: '没有识别到语音内容，请靠近麦克风再试一次' };
     return { ok: true, text };
   }
@@ -2264,7 +2262,7 @@
     }
     return out;
   }
-  // 单声道 16bit 16k PCM WAV（FlashRecognizer format=wav&sample_rate=16000）
+  // 单声道 16bit 16k PCM WAV（一句话识别 format=wav&sample_rate=16000，≤1 分钟）
   function sttEncodeWav(samples, sampleRate) {
     const sr = Number(sampleRate) > 0 ? Math.round(Number(sampleRate)) : STT_TARGET_SAMPLE_RATE;
     const len = samples ? samples.length : 0;
@@ -2542,7 +2540,7 @@
         err.sttPhase = 'recognizer';
         throw err;
       }
-      const parsed = sttParseFlashResponse(bodyText);
+      const parsed = sttParseAsrResponse(bodyText);
       if (!parsed.ok) {
         const err = new Error(parsed.code);
         err.sttCode = parsed.code;

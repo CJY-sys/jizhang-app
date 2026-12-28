@@ -39,7 +39,7 @@ test('内置 STT 配置：轻量混淆可还原、源码/app.js 不含明文、�
   assert.ok(cfg.accessKeyId.length > 0);
   assert.ok(cfg.accessKeySecret.length > 0);
   assert.ok(cfg.tokenEndpoint.startsWith('https://'));
-  assert.ok(cfg.recognizerEndpoint.includes('/stream/v1/FlashRecognizer'));
+  assert.ok(cfg.recognizerEndpoint.endsWith('/stream/v1/asr'));
   assert.equal(cfg.format, 'wav');
   assert.equal(cfg.sampleRate, 16000);
   // 当前已内置 AK/SK/endpoint；AppKey 缺省为空（库主后续只需填 AppKey 分段）
@@ -47,7 +47,7 @@ test('内置 STT 配置：轻量混淆可还原、源码/app.js 不含明文、�
   assert.deepEqual(missing.filter(x => x !== 'appKey'), []);
   const vNow = plain(get('sttBuiltinValidate')(cfg));
   assert.equal(vNow.ok, missing.length === 0);
-  assert.equal(vNow.message, '语音识别服务暂不可用，请稍后再试');
+  assert.equal(vNow.message, vNow.ok ? 'ok' : '语音识别服务暂不可用，请稍后再试');
   assert.equal(/设置|填写|API Key|配置/.test(vNow.message), false);
   const vNoApp = plain(get('sttBuiltinValidate')(Object.assign({}, cfg, { appKey: '' })));
   assert.equal(vNoApp.ok, false);
@@ -125,26 +125,28 @@ test('CreateToken 响应解析与 token 缓存有效期（提前 60 秒刷新）
   assert.equal(valid(null, 500), false);
 });
 
-test('FlashRecognizer 请求构造、响应解析与中文错误映射（不泄露 token/key）', () => {
+test('一句话识别 /stream/v1/asr 请求构造、响应解析与中文错误映射（不泄露 token/key）', () => {
   const { get } = loadStt();
-  const cfg = { appKey: 'demo-appkey', format: 'wav', sampleRate: 16000, recognizerEndpoint: 'https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/FlashRecognizer' };
+  const cfg = { appKey: 'demo-appkey', format: 'wav', sampleRate: 16000, recognizerEndpoint: 'https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr' };
   const token = 'tok+with/special=chars';
   const audio = new Uint8Array([1, 2, 3, 4]);
   const req = get('sttBuildRecognizerRequest')(cfg, token, audio, 'sig');
   const u = new URL(req.url);
   assert.equal(u.searchParams.get('appkey'), 'demo-appkey');
-  assert.equal(u.searchParams.get('token'), token);
   assert.equal(u.searchParams.get('format'), 'wav');
   assert.equal(u.searchParams.get('sample_rate'), '16000');
+  assert.equal(u.searchParams.has('token'), false);
+  assert.equal(req.url.includes(token), false);
   assert.equal(req.method, 'POST');
   assert.equal(req.headers['Content-Type'], 'application/octet-stream');
+  assert.equal(req.headers['X-NLS-Token'], token);
   assert.equal(req.body, audio);
   assert.equal(req.signal, 'sig');
   assert.equal(req.url.includes('Authorization'), false);
-  const parse = get('sttParseFlashResponse');
-  const okJson = JSON.stringify({ task_id: 't1', result: '', status: 20000000, message: 'SUCCESS', flash_result: { duration: 3101, completed: true, sentences: [{ text: '北京的天气。', begin_time: 880, end_time: 3080 }, { text: '很好', begin_time: 3100, end_time: 3500 }], latency: 695 } });
-  assert.deepEqual(plain(parse(okJson)), { ok: true, text: '北京的天气。很好' });
-  const empty = plain(parse(JSON.stringify({ status: 20000000, flash_result: { sentences: [] } })));
+  const parse = get('sttParseAsrResponse');
+  const okJson = JSON.stringify({ task_id: 't1', result: ' 北京的天气。 ', status: 20000000, message: 'SUCCESS' });
+  assert.deepEqual(plain(parse(okJson)), { ok: true, text: '北京的天气。' });
+  const empty = plain(parse(JSON.stringify({ task_id: 't1', result: '', status: 20000000, message: 'SUCCESS' })));
   assert.equal(empty.ok, false);
   assert.equal(empty.code, 'empty');
   assert.ok(empty.message.includes('没有识别到语音内容'));
