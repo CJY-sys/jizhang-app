@@ -54,6 +54,34 @@ test('CSV 导出：所有字段加引号并转义引号，逗号/换行不串列
   assert.equal(lines[7], '"2026-12-07","支出","餐饮,外卖","","-7.00",""');
 });
 
+test('备份剔除 AI 与 STT 的 API Key，其余设置保留', async () => {
+  const h = loadBackup(true);
+  h.sandbox.todayStr = () => '2026-12-28';
+  h.sandbox.exportChatImages = async () => ({});
+  h.sandbox.state = {
+    records: [],
+    settings: {
+      theme: 'yellow',
+      ai: { enabled: true, baseUrl: 'https://ai.example', apiKey: 'secret-ai', model: 'm' },
+      stt: { baseUrl: 'https://stt.example/v1', apiKey: 'secret-stt', model: 'whisper-1', language: 'zh' }
+    },
+    chat: []
+  };
+  await vm.runInContext('exportJson()', h.sandbox);
+  assert.equal(h.saved.length, 1);
+  const jsonText = Buffer.from(h.saved[0].b64, 'base64').toString('utf8');
+  assert.equal(jsonText.includes('secret-ai'), false);
+  assert.equal(jsonText.includes('secret-stt'), false);
+  const obj = JSON.parse(jsonText);
+  assert.equal(obj.settings.ai.apiKey, '');
+  assert.equal(obj.settings.stt.apiKey, '');
+  assert.equal(obj.settings.ai.baseUrl, 'https://ai.example');
+  assert.equal(obj.settings.stt.baseUrl, 'https://stt.example/v1');
+  assert.equal(obj.settings.stt.model, 'whisper-1');
+  assert.equal(obj.settings.stt.language, 'zh');
+  assert.equal(obj.settings.theme, 'yellow');
+});
+
 test('下载：Android 分支 CSV 带 UTF-8 BOM，JSON 不带 BOM；浏览器分支行为一致', () => {
   const h = loadBackup(true);
   const csvContent = '日期,类型\r\n2026-12-27,支出';

@@ -11,14 +11,17 @@
     if (idx < 0) return null;
     return { left: CYCLE_TABS[(idx + CYCLE_TABS.length - 1) % CYCLE_TABS.length], center: CYCLE_TABS[idx], right: CYCLE_TABS[(idx + 1) % CYCLE_TABS.length] };
   }
-  // 槽位以整个顶栏宽度中心对齐（视觉居中）；动态偏移保证右槽不被右侧齿轮遮挡
+  // 紧凑三标签组（max-width 220px，靠左）：组内三槽 18% / 50% / 82%，当前页在中间槽高亮；不铺满整行、不挤齿轮
+  function cycleSlotPositions(width) {
+    const w = Math.max(0, Number(width) || 0);
+    return { left: Math.round(w * 0.18), center: Math.round(w * 0.5), right: Math.round(w * 0.82) };
+  }
   function layoutCycleTabs() {
     const nav = $('#top-tabs');
     if (!nav) return;
     const w = nav.clientWidth;
     if (!w) return;
-    const offset = Math.max(68, Math.min(108, w / 2 - 82));
-    const xs = { left: Math.round(w / 2 - offset), center: Math.round(w / 2), right: Math.round(w / 2 + offset) };
+    const xs = cycleSlotPositions(w);
     $$('#top-tabs .page-tab').forEach(tab => {
       const slot = tab.dataset.slot || 'center';
       tab.style.setProperty('--tab-x', xs[slot] + 'px');

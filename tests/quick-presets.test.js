@@ -108,6 +108,20 @@ test('顶栏三槽循环轮转：当前居中、左侧为循环上一页、右�
   assert.equal(get('activeTabFor')('cats'), 'ledger');
 });
 
+test('顶栏紧凑三槽位置：组内 18%/50%/82%，当前槽居中、左右紧凑不越界', () => {
+  const { get } = loadQuick();
+  const pos = get('cycleSlotPositions');
+  assert.deepEqual(plain(pos(220)), { left: 40, center: 110, right: 180 });
+  assert.deepEqual(plain(pos(204)), { left: 37, center: 102, right: 167 });
+  assert.deepEqual(plain(pos(0)), { left: 0, center: 0, right: 0 });
+  for (const w of [220, 204, 180, 160, 140]) {
+    const p = plain(pos(w));
+    assert.equal(p.center, Math.round(w / 2));
+    assert.ok(p.left < p.center && p.center < p.right);
+    assert.ok(p.left >= 0 && p.right <= w);
+  }
+});
+
 test('动态 placeholder：默认/分类/收入文案、不同变体与收回复位', () => {
   const { get, cats } = loadQuick();
   const init = get('quickInitialState')();

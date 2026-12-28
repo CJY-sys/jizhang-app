@@ -80,8 +80,15 @@
         <div class="set-row model-row"><span>模型<div class="desc">输入关键字搜索，点击结果选定；也可以直接填写模型名</div></span><div class="model-picker"><div class="model-input-line"><input type="text" id="s-ai-model" placeholder="输入或搜索模型，如 deepseek-chat" value="${esc(s.ai.model)}" autocomplete="off"><button class="mini-btn" id="s-ai-load-models">获取模型</button></div><div id="s-ai-model-dropdown" class="model-dropdown"></div></div></div>
         <div class="set-row"><span class="desc">兼容 OpenAI /v1/chat/completions；Key 只存本机，AI 总结时会发送账目摘要与近期流水</span><button class="mini-btn" id="s-ai-test">测试连接</button></div>
       </div>
+      <div class="set-group ai-group"><h3>外接 STT 语音识别（可选，默认未配置）</h3>
+        <div class="set-row"><span>接口地址 / Endpoint<div class="desc">支持 Base URL（自动补 /v1/audio/transcriptions）或完整 …/audio/transcriptions 地址</div></span><input type="text" id="s-stt-url" placeholder="https://api.openai.com/v1" value="${esc(s.stt.baseUrl)}"></div>
+        <div class="set-row"><span>API Key<div class="desc">只存本机，不写入 JSON 备份/导出；默认留空，可由库主预置或用户自行填写</div></span><input type="password" id="s-stt-key" placeholder="留空则未配置 STT" value="${esc(s.stt.apiKey)}"></div>
+        <div class="set-row"><span>模型<div class="desc">兼容 OpenAI 风格的模型名，如 whisper-1、FunAudioLLM/SenseVoiceSmall</div></span><input type="text" id="s-stt-model" placeholder="whisper-1" value="${esc(s.stt.model)}"></div>
+        <div class="set-row"><span>语言（可选）<div class="desc">如 zh、en；留空则不传 language，由服务自动判断</div></span><input type="text" id="s-stt-lang" placeholder="zh" value="${esc(s.stt.language)}"></div>
+        <div class="set-row"><span class="desc">外接 STT：录音会发送到上面配置的 STT 服务（OpenAI 风格 POST /audio/transcriptions，multipart：file + model [+ language]，解析返回 JSON.text）；未配置时点麦克风只提示去设置，不会录音或联网；后续库主可内置默认地址/模型/Key 给用户即用</span><button class="mini-btn" id="s-stt-test">检查配置</button></div>
+      </div>
       <div class="set-group"><h3>数据</h3>
-        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 API Key）</span><button class="mini-btn" id="s-export">导出</button></div>
+        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 AI / STT Key）</span><button class="mini-btn" id="s-export">导出</button></div>
         <div class="set-row"><span>导入备份</span><button class="mini-btn" id="s-import">导入</button></div>
         <div class="set-row"><span>导出流水 CSV</span><button class="mini-btn" id="s-csv">导出</button></div>
         <div class="set-row"><span class="danger-text">清空全部数据</span><button class="mini-btn danger-text" id="s-clear">清空</button></div>
@@ -233,6 +240,20 @@
       finally { btn.disabled = false; btn.textContent = '获取模型'; }
     };
     $('#s-ai-test').onclick = testAi;
+    $('#s-stt-url').onchange = (e) => { s.stt.baseUrl = e.target.value.trim().replace(/\/+$/, ''); e.target.value = s.stt.baseUrl; save(); };
+    $('#s-stt-key').onchange = (e) => { s.stt.apiKey = e.target.value.trim(); save(); };
+    $('#s-stt-model').onchange = (e) => { s.stt.model = e.target.value.trim(); save(); };
+    $('#s-stt-lang').onchange = (e) => { s.stt.language = e.target.value.trim(); save(); };
+    $('#s-stt-test').onclick = () => {
+      const cfg = {
+        baseUrl: ($('#s-stt-url').value || '').trim(),
+        apiKey: ($('#s-stt-key').value || '').trim(),
+        model: ($('#s-stt-model').value || '').trim(),
+        language: ($('#s-stt-lang').value || '').trim()
+      };
+      const v = sttValidateConfig(cfg);
+      toast(v.ok ? 'STT 配置已完整，可以点麦克风录音（真实识别需联网到所填服务）' : v.message);
+    };
     $('#s-export').onclick = exportJson;
     $('#s-import').onclick = importJson;
     $('#s-csv').onclick = exportCsv;

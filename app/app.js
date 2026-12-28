@@ -1,6 +1,9 @@
 (function () {
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
+  // 外接 STT 默认配置：库主可在此预置 endpoint / model / apiKey 让用户开箱即用；默认留空（无真实密钥）。
+  // 安全提示：写进前端包的 Key 可被提取，仅适合库主自有受控场景；用户自填的 Key 只存本机且不写入备份。
+  const STT_DEFAULT_CONFIG = { baseUrl: '', model: '', apiKey: '', language: 'zh' };
   const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
   const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
@@ -25,6 +28,7 @@
     ui.cycleStart = null; ui.flowSearch = ''; ui.quick = { mode: 'cats', type: 'expense', categoryId: null };
     ui.statsRange = 'month'; ui.statsMetric = 'expense'; ui.statsCycleIdx = 0; ui.statsWeekOffset = 0; ui.statsYear = new Date().getFullYear();
     ui.pendingImages = []; ui.imageNoSave = false;
+    if (typeof resetSttForDataChange === 'function') resetSttForDataChange();
   }
 
   function defaultState() {
@@ -32,7 +36,7 @@
       records: [], hiddenCycles: [], ledgers: [], learned: {},
       customCats: [], catKeywords: {},
       piggy: { total: 0, settled: {}, logs: [] },
-      settings: { resetDay: 1, cycleAnchor: null, theme: 'yellow', mode: 'system', darkStart: '22:00', darkEnd: '07:00', hideBalance: false, tipDismissed: null, initialBalance: 0, swipeThreshold: 80, snapPercent: 22, vibrationStrength: 100, progressMode: 'used', statsExcludeTransfer: false, ai: { enabled: false, baseUrl: '', apiKey: '', model: '' } },
+      settings: { resetDay: 1, cycleAnchor: null, theme: 'yellow', mode: 'system', darkStart: '22:00', darkEnd: '07:00', hideBalance: false, tipDismissed: null, initialBalance: 0, swipeThreshold: 80, snapPercent: 22, vibrationStrength: 100, progressMode: 'used', statsExcludeTransfer: false, ai: { enabled: false, baseUrl: '', apiKey: '', model: '' }, stt: Object.assign({}, STT_DEFAULT_CONFIG) },
       chat: [{ id: uid(), role: 'bot', text: '开始记账吧～\n直接发：午饭 15、打车 18.5、工资 8000\n左滑看账本，再左滑看储蓄罐。' }],
       lastAction: null
     };
@@ -109,6 +113,15 @@
       baseUrl: String(rawAi.baseUrl ?? '').trim().replace(/\/+$/, ''),
       apiKey: String(rawAi.apiKey ?? '').trim(),
       model: String(rawAi.model ?? '').trim()
+    };
+    // 外接 STT 配置（旧数据缺字段自动补默认；库主内置默认值作兜底）
+    const rawStt = rawSettings.stt && typeof rawSettings.stt === 'object' && !Array.isArray(rawSettings.stt) ? rawSettings.stt : {};
+    const sttPick = (v, d) => { const x = String(v ?? '').trim(); return x || String(d ?? '').trim(); };
+    s.stt = {
+      baseUrl: sttPick(rawStt.baseUrl, STT_DEFAULT_CONFIG.baseUrl),
+      model: sttPick(rawStt.model, STT_DEFAULT_CONFIG.model),
+      apiKey: sttPick(rawStt.apiKey, STT_DEFAULT_CONFIG.apiKey),
+      language: rawStt.language === undefined || rawStt.language === null ? String(STT_DEFAULT_CONFIG.language ?? 'zh') : String(rawStt.language).trim()
     };
     state.settings = s;
 
@@ -834,14 +847,17 @@
     if (idx < 0) return null;
     return { left: CYCLE_TABS[(idx + CYCLE_TABS.length - 1) % CYCLE_TABS.length], center: CYCLE_TABS[idx], right: CYCLE_TABS[(idx + 1) % CYCLE_TABS.length] };
   }
-  // 槽位以整个顶栏宽度中心对齐（视觉居中）；动态偏移保证右槽不被右侧齿轮遮挡
+  // 紧凑三标签组（max-width 220px，靠左）：组内三槽 18% / 50% / 82%，当前页在中间槽高亮；不铺满整行、不挤齿轮
+  function cycleSlotPositions(width) {
+    const w = Math.max(0, Number(width) || 0);
+    return { left: Math.round(w * 0.18), center: Math.round(w * 0.5), right: Math.round(w * 0.82) };
+  }
   function layoutCycleTabs() {
     const nav = $('#top-tabs');
     if (!nav) return;
     const w = nav.clientWidth;
     if (!w) return;
-    const offset = Math.max(68, Math.min(108, w / 2 - 82));
-    const xs = { left: Math.round(w / 2 - offset), center: Math.round(w / 2), right: Math.round(w / 2 + offset) };
+    const xs = cycleSlotPositions(w);
     $$('#top-tabs .page-tab').forEach(tab => {
       const slot = tab.dataset.slot || 'center';
       tab.style.setProperty('--tab-x', xs[slot] + 'px');
@@ -1959,6 +1975,381 @@
     else $('#l-cancel').onclick = closeModal;
   }
 
+  // ---------- 外接 STT 语音识别（OpenAI 风格 POST /audio/transcriptions 或兼容接口） ----------
+  const STT_MAX_RECORD_MS = 60000;            // 单次最长录音 60 秒（到时自动停止并识别）
+  const STT_MAX_BYTES = 5 * 1024 * 1024;      // 录音安全上限 5MB
+  const STT_REQUEST_TIMEOUT_MS = 30000;       // 识别请求超时 30 秒
+  let sttUiState = 'idle';                    // idle | requesting | recording | transcribing
+  let sttSessionId = 0;
+  let sttStream = null;
+  let sttRecorder = null;
+  let sttChunks = [];
+  let sttRecordStartedAt = 0;
+  let sttMaxTimer = null;
+  let sttTickTimer = null;
+  let sttAbortCtrl = null;
+  let sttReqSeq = 0;
+  let sttPermissionResolve = null;
+  let sttPermissionTimer = null;
+
+  // ---- 纯函数：配置 / 请求构造 / 响应解析 / 限制 / 状态机 ----
+  function sttConfig(settings) {
+    const s = settings && typeof settings === 'object' ? settings : (typeof state !== 'undefined' && state ? state.settings : null);
+    const src = s && s.stt && typeof s.stt === 'object' && !Array.isArray(s.stt) ? s.stt : {};
+    const pick = (v, d) => { const x = String(v ?? '').trim(); return x || String(d ?? '').trim(); };
+    return {
+      baseUrl: pick(src.baseUrl, STT_DEFAULT_CONFIG.baseUrl),
+      model: pick(src.model, STT_DEFAULT_CONFIG.model),
+      apiKey: pick(src.apiKey, STT_DEFAULT_CONFIG.apiKey),
+      language: src.language === undefined || src.language === null ? String(STT_DEFAULT_CONFIG.language ?? 'zh').trim() : String(src.language).trim()
+    };
+  }
+  function sttValidateConfig(cfg) {
+    const c = cfg && typeof cfg === 'object' ? cfg : {};
+    const baseUrl = String(c.baseUrl || '').trim();
+    const apiKey = String(c.apiKey || '').trim();
+    const model = String(c.model || '').trim();
+    if (!baseUrl) return { ok: false, code: 'no_url', message: '还没有配置 STT 接口地址，请到「设置 → 外接 STT 语音识别」填写' };
+    if (!/^https?:\/\//i.test(baseUrl)) return { ok: false, code: 'bad_url', message: 'STT 接口地址需要以 http:// 或 https:// 开头' };
+    if (!apiKey) return { ok: false, code: 'no_key', message: '还没有配置 STT API Key，请到「设置 → 外接 STT 语音识别」填写' };
+    if (!model) return { ok: false, code: 'no_model', message: '还没有配置 STT 模型名，请到「设置 → 外接 STT 语音识别」填写' };
+    return { ok: true, code: 'ok', message: 'STT 已配置，可以录音' };
+  }
+  function sttEndpoint(baseUrl) {
+    let u = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (/\/audio\/transcriptions$/i.test(u)) return u;
+    if (!/\/v\d+[a-z0-9-]*$/i.test(u)) u += '/v1';
+    return u + '/audio/transcriptions';
+  }
+  function sttFileNameForMime(mime) {
+    const m = String(mime || '').toLowerCase();
+    if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return 'speech.m4a';
+    if (m.includes('ogg')) return 'speech.ogg';
+    if (m.includes('wav')) return 'speech.wav';
+    if (m.includes('mpeg') || m.includes('mp3')) return 'speech.mp3';
+    return 'speech.webm';
+  }
+  function sttBuildFormData(cfg, blob, filename) {
+    const c = cfg || {};
+    const fd = new FormData();
+    fd.append('file', blob, filename || 'speech.webm');
+    fd.append('model', String(c.model || '').trim());
+    const language = String(c.language || '').trim();
+    if (language) fd.append('language', language);
+    return fd;
+  }
+  function sttBuildRequest(cfg, blob, filename, signal) {
+    const c = cfg || {};
+    return {
+      url: sttEndpoint(c.baseUrl),
+      method: 'POST',
+      headers: { 'Authorization': 'Bearer ' + String(c.apiKey || '').trim() },
+      body: sttBuildFormData(c, blob, filename),
+      signal: signal || undefined
+    };
+  }
+  function sttParseResponse(bodyText, contentType) {
+    const raw = String(bodyText ?? '').trim();
+    const ct = String(contentType || '').toLowerCase();
+    if (!raw) return { ok: false, code: 'empty_response', message: '语音识别服务返回了空内容' };
+    if (ct.includes('json') || raw.startsWith('{')) {
+      let data;
+      try { data = JSON.parse(raw); } catch (e) { return { ok: false, code: 'bad_response', message: '语音识别服务返回格式异常' }; }
+      const text = typeof data === 'string' ? data : (data && typeof data === 'object' ? (data.text ?? data.transcript ?? (data.data && data.data.text) ?? '') : '');
+      const clean = String(text ?? '').trim();
+      if (!clean) return { ok: false, code: 'empty', message: '没有识别到语音内容，请靠近麦克风再试一次' };
+      return { ok: true, text: clean };
+    }
+    if (ct.includes('json')) return { ok: false, code: 'bad_response', message: '语音识别服务返回格式异常' };
+    if (ct.includes('html')) return { ok: false, code: 'bad_response', message: '语音识别服务返回了网页而不是识别结果，请检查接口地址' };
+    const clean = raw.replace(/^"|"$/g, '').trim();
+    if (!clean) return { ok: false, code: 'empty', message: '没有识别到语音内容，请靠近麦克风再试一次' };
+    return { ok: true, text: clean };
+  }
+  function sttErrText(e) {
+    if (!e) return '语音识别失败，请重试';
+    const status = Number(e.httpStatus) || 0;
+    if (status === 401 || status === 403) return 'STT Key 无效或无权限，请检查设置';
+    if (status === 404) return 'STT 接口地址或模型不对（HTTP 404）';
+    if (status === 413) return '录音文件过大，请缩短录音后重试';
+    if (status === 429) return 'STT 请求过于频繁，请稍后再试';
+    if (status >= 500) return 'STT 服务暂时不可用（HTTP ' + status + '），请稍后再试';
+    if (status) return 'STT 服务返回错误（HTTP ' + status + '）';
+    if (e.sttMessage) return String(e.sttMessage);
+    if (e.name === 'AbortError') return '语音识别超时，请检查网络后重试';
+    if (e.name === 'TypeError') return '网络连接失败，请检查 STT 地址或网络';
+    return '语音识别失败，请检查网络或 STT 配置后重试';
+  }
+  function sttMicErrorMessage(name) {
+    switch (String(name || '')) {
+      case 'NotAllowedError':
+      case 'PermissionDeniedError':
+        return '未授予麦克风权限，无法录音。请在系统设置里允许「记账」使用麦克风后重试';
+      case 'NotFoundError':
+      case 'DevicesNotFoundError':
+        return '没有检测到可用的麦克风（模拟器可能未配置音频输入）';
+      case 'NotReadableError':
+      case 'TrackStartError':
+        return '麦克风被其他应用占用或无法启动，请稍后重试';
+      case 'SecurityError':
+        return '当前环境不允许录音';
+      case 'AbortError':
+        return '录音已中断，请重试';
+      default:
+        return '无法访问麦克风，请检查系统权限和麦克风设备';
+    }
+  }
+  function sttCheckLimits(durationMs, bytes, maxMs, maxBytes) {
+    const limMs = Number(maxMs) > 0 ? Number(maxMs) : STT_MAX_RECORD_MS;
+    const limBytes = Number(maxBytes) > 0 ? Number(maxBytes) : STT_MAX_BYTES;
+    if (Number(bytes) > limBytes) return { ok: false, code: 'too_large', message: '录音文件过大，请缩短录音后重试' };
+    if (Number(durationMs) > limMs) return { ok: false, code: 'too_long', message: `录音最长 ${Math.round(limMs / 1000)} 秒，请缩短录音后重试` };
+    return { ok: true, code: 'ok', message: '' };
+  }
+  // 状态机：idle --start--> requesting --media_ready--> recording --stop--> transcribing --result/error/cancel--> idle
+  function sttTransition(cur, event) {
+    switch (cur) {
+      case 'idle':
+        return event === 'start' ? 'requesting' : 'idle';
+      case 'requesting':
+        if (event === 'media_ready') return 'recording';
+        if (event === 'permission_denied' || event === 'media_error' || event === 'error' || event === 'cancel' || event === 'background') return 'idle';
+        return 'requesting';
+      case 'recording':
+        if (event === 'stop') return 'transcribing';
+        if (event === 'error' || event === 'cancel' || event === 'background') return 'idle';
+        return 'recording';
+      case 'transcribing':
+        if (event === 'result' || event === 'error' || event === 'timeout' || event === 'cancel' || event === 'background') return 'idle';
+        return 'transcribing';
+      default:
+        return 'idle';
+    }
+  }
+  function sttNextAction(cur) {
+    if (cur === 'idle') return 'start';
+    if (cur === 'recording') return 'stop';
+    if (cur === 'transcribing') return 'cancel';
+    return 'none';
+  }
+
+  // ---- UI 状态与录音/请求实现 ----
+  function sttBtnEl() { return typeof document !== 'undefined' && document ? document.getElementById('btn-stt') : null; }
+  function sttStatusEl() { return typeof document !== 'undefined' && document ? document.getElementById('stt-status') : null; }
+  function sttUpdateUi() {
+    const btn = sttBtnEl(), status = sttStatusEl();
+    if (btn) {
+      btn.classList.toggle('recording', sttUiState === 'recording');
+      btn.classList.toggle('busy', sttUiState === 'transcribing');
+      btn.classList.toggle('requesting', sttUiState === 'requesting');
+      btn.disabled = sttUiState === 'requesting';
+      const label = sttUiState === 'recording' ? '停止录音并识别' : sttUiState === 'transcribing' ? '取消识别' : sttUiState === 'requesting' ? '正在准备麦克风' : '语音输入';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
+    if (status) {
+      if (sttUiState === 'idle') { status.classList.remove('show'); status.textContent = ''; }
+      else if (sttUiState === 'requesting') { status.textContent = '正在准备麦克风…'; status.classList.add('show'); }
+      else if (sttUiState === 'recording') {
+        const sec = Math.max(0, Math.floor((Date.now() - sttRecordStartedAt) / 1000));
+        status.textContent = `正在录音 ${sec} 秒 · 再点麦克风停止`;
+        status.classList.add('show');
+      } else if (sttUiState === 'transcribing') { status.textContent = '识别中… · 点麦克风取消'; status.classList.add('show'); }
+    }
+  }
+  function sttSetState(next) { sttUiState = next; sttUpdateUi(); }
+  function sttClearTimers() {
+    if (sttMaxTimer) { clearTimeout(sttMaxTimer); sttMaxTimer = null; }
+    if (sttTickTimer) { clearInterval(sttTickTimer); sttTickTimer = null; }
+  }
+  function sttReleaseStream() {
+    if (sttStream) {
+      try { sttStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } }); } catch (e) { }
+      sttStream = null;
+    }
+  }
+  function sttAcceptPermission(granted) {
+    if (sttPermissionTimer) { clearTimeout(sttPermissionTimer); sttPermissionTimer = null; }
+    const r = sttPermissionResolve;
+    sttPermissionResolve = null;
+    if (r) { try { r(!!granted); } catch (e) { } }
+  }
+  function sttRequestPermission() {
+    if (!(typeof window !== 'undefined' && window.Android && typeof window.Android.requestRecordAudioPermission === 'function')) return Promise.resolve(true);
+    try { if (typeof window.Android.hasRecordAudioPermission === 'function' && window.Android.hasRecordAudioPermission()) return Promise.resolve(true); } catch (e) { }
+    return new Promise(resolve => {
+      sttPermissionResolve = resolve;
+      if (sttPermissionTimer) clearTimeout(sttPermissionTimer);
+      sttPermissionTimer = setTimeout(() => sttAcceptPermission(false), 90000);
+      try { window.Android.requestRecordAudioPermission(); } catch (e) { sttAcceptPermission(false); }
+    });
+  }
+  function sttPickMimeType() {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/wav'];
+    for (const t of list) { try { if (MediaRecorder.isTypeSupported(t)) return t; } catch (e) { } }
+    return '';
+  }
+  function sttResetIdle() {
+    sttSessionId++;
+    sttReqSeq++;
+    if (sttAbortCtrl) { const c = sttAbortCtrl; sttAbortCtrl = null; try { c.abort(); } catch (e) { } }
+    sttClearTimers();
+    if (sttPermissionTimer) { clearTimeout(sttPermissionTimer); sttPermissionTimer = null; }
+    const pr = sttPermissionResolve; sttPermissionResolve = null;
+    if (pr) { try { pr(false); } catch (e) { } }
+    if (sttRecorder) {
+      try { sttRecorder.onstop = null; sttRecorder.onerror = null; if (sttRecorder.state !== 'inactive') sttRecorder.stop(); } catch (e) { }
+      sttRecorder = null;
+    }
+    sttChunks = [];
+    sttReleaseStream();
+    sttSetState('idle');
+  }
+  function resetSttForDataChange() { if (sttUiState !== 'idle') sttResetIdle(); }
+  function sttOnHidden(fromVisibility) {
+    if (sttUiState === 'idle') return;
+    // 系统权限弹窗会使 Activity onPause；此时权限 Promise 还挂着，先等回调，随后按 document.hidden 决定是否继续
+    if (sttUiState === 'requesting' && sttPermissionResolve) return;
+    sttResetIdle();
+  }
+
+  async function startSttRecording() {
+    if (sttUiState !== 'idle') return;
+    const cfg = sttConfig(state.settings);
+    const check = sttValidateConfig(cfg);
+    if (!check.ok) { toast(check.message); return; }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || typeof MediaRecorder === 'undefined') {
+      toast('当前环境不支持录音，请确认系统 WebView 已更新');
+      return;
+    }
+    const session = ++sttSessionId;
+    sttSetState('requesting');
+    let granted = false;
+    try { granted = await sttRequestPermission(); } catch (e) { granted = false; }
+    if (session !== sttSessionId || sttUiState !== 'requesting') return;
+    if (!granted) { sttSetState('idle'); toast(sttMicErrorMessage('NotAllowedError')); return; }
+    if (typeof document !== 'undefined' && document.hidden) { sttSetState('idle'); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      if (session !== sttSessionId || sttUiState !== 'requesting') return;
+      sttSetState('idle');
+      toast(sttMicErrorMessage(e && e.name));
+      return;
+    }
+    if (session !== sttSessionId || sttUiState !== 'requesting') { try { stream.getTracks().forEach(t => t.stop()); } catch (e) { } return; }
+    let rec;
+    try {
+      const mime = sttPickMimeType();
+      rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+    } catch (e) {
+      try { rec = new MediaRecorder(stream); } catch (e2) {
+        try { stream.getTracks().forEach(t => t.stop()); } catch (e3) { }
+        sttSetState('idle'); toast('无法启动录音，请检查麦克风后重试'); return;
+      }
+    }
+    sttStream = stream; sttRecorder = rec; sttChunks = []; sttRecordStartedAt = Date.now();
+    rec.ondataavailable = (ev) => { if (ev.data && ev.data.size) sttChunks.push(ev.data); };
+    rec.onerror = () => { sttResetIdle(); toast('录音出错，请重试'); };
+    rec.onstop = () => { finalizeSttRecording(); };
+    try { rec.start(); } catch (e) { sttResetIdle(); toast('无法开始录音，请重试'); return; }
+    sttSetState('recording');
+    sttClearTimers();
+    sttMaxTimer = setTimeout(() => { if (sttUiState === 'recording') stopSttRecording(true); }, STT_MAX_RECORD_MS);
+    sttTickTimer = setInterval(() => { if (sttUiState === 'recording') sttUpdateUi(); }, 1000);
+  }
+  function stopSttRecording(auto) {
+    if (sttUiState !== 'recording' || !sttRecorder) return;
+    if (auto) toast('已到最长录音时长，自动停止并识别…');
+    sttClearTimers();
+    sttSetState('transcribing');
+    try {
+      if (sttRecorder.state !== 'inactive') sttRecorder.stop();
+      else finalizeSttRecording();
+    } catch (e) { sttResetIdle(); toast('停止录音失败，请重试'); }
+  }
+  async function finalizeSttRecording() {
+    if (sttUiState !== 'transcribing') return;
+    const rec = sttRecorder;
+    const chunks = sttChunks.slice();
+    const mime = (rec && rec.mimeType) || (chunks[0] && chunks[0].type) || 'audio/webm';
+    const durationMs = Math.max(0, Date.now() - sttRecordStartedAt);
+    const totalBytes = chunks.reduce((n, b) => n + ((b && b.size) || 0), 0);
+    sttRecorder = null; sttChunks = [];
+    sttReleaseStream();
+    const lim = sttCheckLimits(durationMs, totalBytes, STT_MAX_RECORD_MS + 1500, STT_MAX_BYTES);
+    if (!lim.ok) { sttSetState('idle'); toast(lim.message); return; }
+    if (!chunks.length || totalBytes <= 0) { sttSetState('idle'); toast('没有录到声音，请检查麦克风后重试'); return; }
+    let blob;
+    try { blob = new Blob(chunks, { type: mime }); }
+    catch (e) { sttSetState('idle'); toast('录音数据异常，请重试'); return; }
+    await transcribeStt(blob, mime);
+  }
+  async function transcribeStt(blob, mime) {
+    const cfg = sttConfig(state.settings);
+    const check = sttValidateConfig(cfg);
+    if (!check.ok) { sttSetState('idle'); toast(check.message); return; }
+    if (sttAbortCtrl) { const old = sttAbortCtrl; sttAbortCtrl = null; try { old.abort(); } catch (e) { } }
+    const reqSeq = ++sttReqSeq;
+    const ctrl = new AbortController();
+    sttAbortCtrl = ctrl;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { } }, STT_REQUEST_TIMEOUT_MS);
+    sttSetState('transcribing');
+    try {
+      const req = sttBuildRequest(cfg, blob, sttFileNameForMime(mime), ctrl.signal);
+      const resp = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body, signal: req.signal });
+      if (!resp.ok) { const err = new Error('http ' + resp.status); err.httpStatus = resp.status; throw err; }
+      const ct = (resp.headers && typeof resp.headers.get === 'function') ? (resp.headers.get('content-type') || '') : '';
+      const bodyText = await resp.text();
+      if (reqSeq !== sttReqSeq || sttUiState !== 'transcribing') return;
+      const parsed = sttParseResponse(bodyText, ct);
+      if (!parsed.ok) { const err = new Error(parsed.message); err.sttMessage = parsed.message; throw err; }
+      const input = typeof document !== 'undefined' && document ? document.getElementById('chat-input') : null;
+      if (input) {
+        const prev = String(input.value || '').trimEnd();
+        input.value = prev ? (prev + ' ' + parsed.text) : parsed.text;
+        if (typeof syncSendBtn === 'function') syncSendBtn();
+      }
+      sttSetState('idle');
+      toast('语音已转成文字，请确认后发送');
+    } catch (e) {
+      if (reqSeq !== sttReqSeq || sttUiState !== 'transcribing') return;
+      sttSetState('idle');
+      toast(timedOut ? sttErrText(Object.assign(new Error('timeout'), { name: 'AbortError' })) : (e && e.sttMessage ? e.sttMessage : sttErrText(e)));
+    } finally {
+      clearTimeout(timer);
+      if (sttAbortCtrl === ctrl) sttAbortCtrl = null;
+    }
+  }
+  function onSttClick() {
+    if (sttUiState === 'idle') { startSttRecording(); return; }
+    if (sttUiState === 'recording') { stopSttRecording(false); return; }
+    if (sttUiState === 'transcribing') { sttResetIdle(); toast('已取消识别'); return; }
+  }
+
+  // ---- 绑定按钮/事件：点开始才采集；页面隐藏/切后台/离开自动停止并释放麦克风 ----
+  if (typeof window !== 'undefined') {
+    window.__onSttPermission = function (granted) { sttAcceptPermission(granted); };
+    const prevAppPause = window.__appPause;
+    window.__appPause = function () {
+      sttOnHidden(false);
+      if (typeof prevAppPause === 'function') { try { return prevAppPause(); } catch (e) { } }
+    };
+    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', () => sttOnHidden(true));
+  }
+  if (typeof document !== 'undefined' && document) {
+    const sttBtn = document.getElementById('btn-stt');
+    if (sttBtn) {
+      sttBtn.innerHTML = uiIcon('mic', 21);
+      sttBtn.onclick = onSttClick;
+    }
+    if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', () => { if (document.hidden) sttOnHidden(true); });
+    sttUpdateUi();
+  }
+
   // ---------- 统计 ----------
   // 口径开关：储蓄罐“结余转入/取出”是左手倒右手，统计时可选择排除，让消费分析只看真实收支
   const exclTransfer = () => !!state.settings.statsExcludeTransfer;
@@ -2307,8 +2698,15 @@
         <div class="set-row model-row"><span>模型<div class="desc">输入关键字搜索，点击结果选定；也可以直接填写模型名</div></span><div class="model-picker"><div class="model-input-line"><input type="text" id="s-ai-model" placeholder="输入或搜索模型，如 deepseek-chat" value="${esc(s.ai.model)}" autocomplete="off"><button class="mini-btn" id="s-ai-load-models">获取模型</button></div><div id="s-ai-model-dropdown" class="model-dropdown"></div></div></div>
         <div class="set-row"><span class="desc">兼容 OpenAI /v1/chat/completions；Key 只存本机，AI 总结时会发送账目摘要与近期流水</span><button class="mini-btn" id="s-ai-test">测试连接</button></div>
       </div>
+      <div class="set-group ai-group"><h3>外接 STT 语音识别（可选，默认未配置）</h3>
+        <div class="set-row"><span>接口地址 / Endpoint<div class="desc">支持 Base URL（自动补 /v1/audio/transcriptions）或完整 …/audio/transcriptions 地址</div></span><input type="text" id="s-stt-url" placeholder="https://api.openai.com/v1" value="${esc(s.stt.baseUrl)}"></div>
+        <div class="set-row"><span>API Key<div class="desc">只存本机，不写入 JSON 备份/导出；默认留空，可由库主预置或用户自行填写</div></span><input type="password" id="s-stt-key" placeholder="留空则未配置 STT" value="${esc(s.stt.apiKey)}"></div>
+        <div class="set-row"><span>模型<div class="desc">兼容 OpenAI 风格的模型名，如 whisper-1、FunAudioLLM/SenseVoiceSmall</div></span><input type="text" id="s-stt-model" placeholder="whisper-1" value="${esc(s.stt.model)}"></div>
+        <div class="set-row"><span>语言（可选）<div class="desc">如 zh、en；留空则不传 language，由服务自动判断</div></span><input type="text" id="s-stt-lang" placeholder="zh" value="${esc(s.stt.language)}"></div>
+        <div class="set-row"><span class="desc">外接 STT：录音会发送到上面配置的 STT 服务（OpenAI 风格 POST /audio/transcriptions，multipart：file + model [+ language]，解析返回 JSON.text）；未配置时点麦克风只提示去设置，不会录音或联网；后续库主可内置默认地址/模型/Key 给用户即用</span><button class="mini-btn" id="s-stt-test">检查配置</button></div>
+      </div>
       <div class="set-group"><h3>数据</h3>
-        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 API Key）</span><button class="mini-btn" id="s-export">导出</button></div>
+        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 AI / STT Key）</span><button class="mini-btn" id="s-export">导出</button></div>
         <div class="set-row"><span>导入备份</span><button class="mini-btn" id="s-import">导入</button></div>
         <div class="set-row"><span>导出流水 CSV</span><button class="mini-btn" id="s-csv">导出</button></div>
         <div class="set-row"><span class="danger-text">清空全部数据</span><button class="mini-btn danger-text" id="s-clear">清空</button></div>
@@ -2460,6 +2858,20 @@
       finally { btn.disabled = false; btn.textContent = '获取模型'; }
     };
     $('#s-ai-test').onclick = testAi;
+    $('#s-stt-url').onchange = (e) => { s.stt.baseUrl = e.target.value.trim().replace(/\/+$/, ''); e.target.value = s.stt.baseUrl; save(); };
+    $('#s-stt-key').onchange = (e) => { s.stt.apiKey = e.target.value.trim(); save(); };
+    $('#s-stt-model').onchange = (e) => { s.stt.model = e.target.value.trim(); save(); };
+    $('#s-stt-lang').onchange = (e) => { s.stt.language = e.target.value.trim(); save(); };
+    $('#s-stt-test').onclick = () => {
+      const cfg = {
+        baseUrl: ($('#s-stt-url').value || '').trim(),
+        apiKey: ($('#s-stt-key').value || '').trim(),
+        model: ($('#s-stt-model').value || '').trim(),
+        language: ($('#s-stt-lang').value || '').trim()
+      };
+      const v = sttValidateConfig(cfg);
+      toast(v.ok ? 'STT 配置已完整，可以点麦克风录音（真实识别需联网到所填服务）' : v.message);
+    };
     $('#s-export').onclick = exportJson;
     $('#s-import').onclick = importJson;
     $('#s-csv').onclick = exportCsv;
@@ -2644,11 +3056,18 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     toast('已导出');
   }
+  // 备份用设置副本：AI / STT 的 API Key 都不随备份落盘/外发
+  function backupSafeSettings(settings) {
+    const s = settings && typeof settings === 'object' ? settings : {};
+    const ai = Object.assign({}, s.ai && typeof s.ai === 'object' && !Array.isArray(s.ai) ? s.ai : {}, { apiKey: '' });
+    const stt = Object.assign({}, s.stt && typeof s.stt === 'object' && !Array.isArray(s.stt) ? s.stt : {}, { apiKey: '' });
+    return Object.assign({}, s, { ai, stt });
+  }
   // 导出含聊天图片（存在 IndexedDB 里），导入时原样写回
   async function exportJson() {
     const media = await exportChatImages();
     // API Key 不随备份落盘/外发；导入时若备份里没有 Key，会保留本机已有的 Key
-    const safeSettings = Object.assign({}, state.settings, { ai: Object.assign({}, state.settings.ai, { apiKey: '' }) });
+    const safeSettings = backupSafeSettings(state.settings);
     downloadFile(`记账备份_${todayStr()}.json`, JSON.stringify(Object.assign({}, state, { settings: safeSettings, media }), null, 2));
   }
   // CSV 文本单元格：统一加引号并转义引号；用户可写内容以 = + - @ 或制表/换行开头时前置单引号，防 Excel 公式注入
@@ -2701,10 +3120,13 @@
           try {
             const clean = Object.assign({}, data); delete clean.media;
             const localKey = prevState.settings?.ai?.apiKey || '';
+            const localSttKey = prevState.settings?.stt?.apiKey || '';
             state = clean;
             // 新版备份默认不带 Key；本机已有 Key 时保留，避免导出/导入后要重新填
             if (!state.settings.ai || typeof state.settings.ai !== 'object' || Array.isArray(state.settings.ai)) state.settings.ai = {};
             if (!state.settings.ai.apiKey && localKey) state.settings.ai.apiKey = localKey;
+            if (!state.settings.stt || typeof state.settings.stt !== 'object' || Array.isArray(state.settings.stt)) state.settings.stt = {};
+            if (!state.settings.stt.apiKey && localSttKey) state.settings.stt.apiKey = localSttKey;
             // 先在内存里完整校验/规范化，再动本机数据与图片库
             const report = normalizeState();
             // 清空本机图片库，再按备份恢复；旧版备份（图片直存在消息里）由迁移逻辑转存

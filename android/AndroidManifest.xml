@@ -7,6 +7,8 @@
     <!-- 仅用于可选的 AI 接入；默认关闭时不联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 仅用于可选的外接 STT 语音识别：用户点录音按钮并授权后才采集，停止/切后台即释放 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Android 8/9 导出到系统“下载”目录所需；Android 10+ 使用 MediaStore，不再申请 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <application
