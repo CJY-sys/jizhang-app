@@ -1,15 +1,12 @@
   // ---------- 事件绑定 ----------
-  $$('.page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== ui.view) go(s.dataset.v); });
-  $('#btn-open-settings').onclick = () => show('settings');
-  $('#btn-open-settings2').onclick = () => show('settings');
-  $('#btn-open-settings3').onclick = () => show('settings');
+  $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
+  window.addEventListener('resize', () => { layoutTopbarRail(); renderTabs(undefined, false); });
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');
   $('#btn-cats-back').onclick = () => show('budget');
   $('#btn-stats-back').onclick = () => show('ledger');
   $('#btn-cycle').onclick = pickCycle;
   $('#btn-add-ledger').onclick = () => openLedgerModal();
-  $('#btn-fab').onclick = () => openRecordModal();
   function syncSendBtn() { $('#btn-send').disabled = !$('#chat-input').value.trim() && !ui.pendingImages.length; }
   $('#btn-chat-image').innerHTML = uiIcon('image', 23);
   $('#btn-chat-image').onclick = () => $('#chat-image-input').click();
@@ -20,7 +17,6 @@
   $('#btn-send').onclick = sendChat;
   $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
   $('#flow-search').addEventListener('input', (e) => { ui.flowSearch = e.target.value; renderFlow(cycleRecords(activeCycle())); });
-  $$('#quick-type button').forEach(b => b.onclick = () => { ui.quickType = b.dataset.t; renderLedger(); });
 
   // 统计页交互
   $$('#stats-seg button').forEach(b => b.onclick = () => { ui.statsRange = b.dataset.r; if (ui.statsRange === 'custom' && !$('#stats-from').value) { $('#stats-from').value = currentCycle(); $('#stats-to').value = todayStr(); } renderStats(); });
@@ -89,12 +85,10 @@
   await initImageStore();
   await migrateChatImages();
   applyTheme();
-  renderTabs();
+  layoutTopbarRail();
+  renderTabs(undefined, false);
   settlePiggy();
   save(); // 首次启动/迁移后立即落盘规范化状态，后续测试与下次启动读到同一份数据
-  $('#btn-open-settings').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings2').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings3').innerHTML = uiIcon('settings', 24);
   $('#btn-stats-back').innerHTML = uiIcon('back', 24);
   $('#btn-settings-back').innerHTML = uiIcon('back', 24);
   $('#btn-budget-back').innerHTML = uiIcon('back', 24);

@@ -85,7 +85,7 @@ const ok = (name, pass, detail) => { results.push({ name, pass: !!pass }); conso
     ok('新分类流水归入换类后的子账本', taxi.categoryId === 'transport' && taxi.ledgerId === 'l1', JSON.stringify(taxi));
 
     // 5) JSON 备份不含 API Key，本机 Key 保留；设置页文案同步
-    await page.evaluate(() => document.querySelector('#btn-open-settings').click());
+    await page.evaluate(() => document.querySelector('.page-tab[data-v="settings"]').click());
     await page.waitForTimeout(400);
     const exportLabel = await page.evaluate(() => [...document.querySelectorAll('#settings-scroll .set-row span')].map(e => e.textContent).find(t => t.includes('导出备份')) || '');
     const [download] = await Promise.all([page.waitForEvent('download'), page.click('#s-export')]);

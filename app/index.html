@@ -15,109 +15,106 @@
 <body data-theme="yellow" data-mode="light" style="background:#F6F6F6">
 <div id="app">
 
-  <!-- 聊天页 -->
-  <section id="view-chat" class="view active">
-    <header class="topbar">
-      <nav class="page-tabs"><span class="page-tab on hl" data-v="chat">记账</span><span class="page-tab" data-v="ledger">账本</span><span class="page-tab" data-v="piggy">储蓄罐</span></nav>
-      <button class="icon-btn" id="btn-open-settings" aria-label="设置"></button>
-    </header>
-    <div id="chat-list" class="chat-list"></div>
-    <div id="chat-attachments" class="chat-attachments"></div>
-    <input id="chat-image-input" type="file" accept="image/*" multiple hidden>
-    <div class="chat-inputbar">
-      <button id="btn-chat-image" class="image-btn" aria-label="发送图片"></button>
-      <input id="chat-input" type="text" placeholder="记一笔，如：午饭 15" autocomplete="off" enterkeyhint="send">
-      <button id="btn-send" class="send-btn" aria-label="发送"></button>
-    </div>
-  </section>
+  <!-- 固定顶栏：记账 / 账本 / 储蓄罐 / 设置；选中标签始终居中，只滑动下方内容区 -->
+  <header class="app-topbar">
+    <nav class="page-tabs" id="top-tabs" aria-label="主导航">
+      <button class="page-tab on hl" type="button" data-v="chat" aria-current="page">记账</button>
+      <button class="page-tab" type="button" data-v="ledger">账本</button>
+      <button class="page-tab" type="button" data-v="piggy">储蓄罐</button>
+      <button class="page-tab" type="button" data-v="settings">设置</button>
+    </nav>
+  </header>
 
-  <!-- 账本页 -->
-  <section id="view-ledger" class="view">
-    <header class="topbar">
-      <nav class="page-tabs"><span class="page-tab" data-v="chat">记账</span><span class="page-tab on hl" data-v="ledger">账本</span><span class="page-tab" data-v="piggy">储蓄罐</span></nav>
-      <button class="cycle-switch" id="btn-cycle" style="margin-left:auto">本期 ▾</button>
-      <button class="icon-btn" id="btn-open-settings2" aria-label="设置"></button>
-    </header>
-    <div class="ledger-scroll" id="ledger-scroll">
-      <div class="total-card" id="total-card"></div>
-      <div class="daily-card" id="daily-card"></div>
-      <div class="tip-card" id="tip-card"></div>
-      <div class="section-title"><span class="hl">子账本</span><button class="mini-btn" id="btn-add-ledger">+ 添加</button></div>
-      <div id="subledger-list"></div>
-      <div class="section-title"><span class="hl">记一笔</span><div class="seg seg-mini" id="quick-type"><button data-t="expense" class="sel">支出</button><button data-t="income">收入</button></div></div>
-      <div class="quick-card"><div id="quick-cats" class="quick-cats"></div></div>
-      <div class="section-title row-between"><span class="hl">流水</span><input id="flow-search" class="flow-search" placeholder="搜索备注/分类/金额"></div>
-      <div id="flow-list"></div>
-      <div style="height:100px"></div>
-    </div>
-    <button class="fab" id="btn-fab">+</button>
-  </section>
+  <div id="view-port">
+    <!-- 聊天页 -->
+    <section id="view-chat" class="view active">
+      <div id="chat-list" class="chat-list"></div>
+      <div id="chat-attachments" class="chat-attachments"></div>
+      <input id="chat-image-input" type="file" accept="image/*" multiple hidden>
+      <div id="quick-presets" class="quick-presets" aria-label="快捷记账预设"></div>
+      <div class="chat-inputbar">
+        <button id="btn-chat-image" class="image-btn" aria-label="发送图片"></button>
+        <input id="chat-input" type="text" placeholder="记一笔，如：午饭 15" autocomplete="off" enterkeyhint="send">
+        <button id="btn-send" class="send-btn" aria-label="发送"></button>
+      </div>
+    </section>
 
-  <!-- 统计页 -->
-  <section id="view-stats" class="view">
-    <header class="topbar">
-      <button class="icon-btn" id="btn-stats-back"></button>
-      <h1><span class="hl">统计</span></h1><button class="icon-btn" id="btn-copy-stats" aria-label="复制小结"></button>
-    </header>
-    <div class="stats-scroll">
-      <div class="seg seg-stats" id="stats-seg">
-        <button data-r="week">周</button><button data-r="month" class="sel">月</button><button data-r="year">年</button><button data-r="custom">自定义</button>
+    <!-- 账本页 -->
+    <section id="view-ledger" class="view">
+      <div class="ledger-head"><button class="cycle-switch" id="btn-cycle">本期 ▾</button></div>
+      <div class="ledger-scroll" id="ledger-scroll">
+        <div class="total-card" id="total-card"></div>
+        <div class="daily-card" id="daily-card"></div>
+        <div class="tip-card" id="tip-card"></div>
+        <div class="section-title"><span class="hl">子账本</span><button class="mini-btn" id="btn-add-ledger">+ 添加</button></div>
+        <div id="subledger-list"></div>
+        <div class="section-title row-between"><span class="hl">流水</span><input id="flow-search" class="flow-search" placeholder="搜索备注/分类/金额"></div>
+        <div id="flow-list"></div>
+        <div style="height:40px"></div>
       </div>
-      <div class="stats-range-row"><button id="stats-range-label" class="range-label"></button><button id="stats-transfer-toggle" class="transfer-toggle" title="储蓄罐存入/取出属于转账，排除后统计只看真实收支"></button></div>
-      <div class="form-row" id="stats-custom" style="display:none">
-        <div style="display:flex;gap:10px"><input id="stats-from" type="date" style="flex:1"><input id="stats-to" type="date" style="flex:1"></div>
+    </section>
+
+    <!-- 统计页 -->
+    <section id="view-stats" class="view">
+      <div class="subbar">
+        <button class="icon-btn" id="btn-stats-back" aria-label="返回"></button>
+        <h1><span class="hl">统计</span></h1><button class="icon-btn" id="btn-copy-stats" aria-label="复制小结"></button>
       </div>
-      <div class="sum-card" id="stats-sum"></div>
-      <div class="stats-card">
-        <div class="stats-card-head"><h3 id="stats-subtitle">月度小结</h3>
-          <div class="seg seg-mini" id="stats-metric"><button data-m="expense" class="sel">支出</button><button data-m="income">收入</button><button data-m="balance">结余</button></div>
+      <div class="stats-scroll">
+        <div class="seg seg-stats" id="stats-seg">
+          <button data-r="week">周</button><button data-r="month" class="sel">月</button><button data-r="year">年</button><button data-r="custom">自定义</button>
         </div>
-        <div class="stats-summary" id="stats-summary"></div>
-        <canvas id="chart-bars" width="640" height="300"></canvas>
-        <div id="stats-calendar"></div>
+        <div class="stats-range-row"><button id="stats-range-label" class="range-label"></button><button id="stats-transfer-toggle" class="transfer-toggle" title="储蓄罐存入/取出属于转账，排除后统计只看真实收支"></button></div>
+        <div class="form-row" id="stats-custom" style="display:none">
+          <div style="display:flex;gap:10px"><input id="stats-from" type="date" style="flex:1"><input id="stats-to" type="date" style="flex:1"></div>
+        </div>
+        <div class="sum-card" id="stats-sum"></div>
+        <div class="stats-card">
+          <div class="stats-card-head"><h3 id="stats-subtitle">月度小结</h3>
+            <div class="seg seg-mini" id="stats-metric"><button data-m="expense" class="sel">支出</button><button data-m="income">收入</button><button data-m="balance">结余</button></div>
+          </div>
+          <div class="stats-summary" id="stats-summary"></div>
+          <canvas id="chart-bars" width="640" height="300"></canvas>
+          <div id="stats-calendar"></div>
+        </div>
+        <div class="stats-card"><h3>大类支出占比</h3><canvas id="chart-ring" width="600" height="380"></canvas><div id="ring-legend"></div></div>
+        <div class="stats-card" id="top-card"><h3>大额支出 Top 5</h3><div id="top-list"></div></div>
+        <div class="stats-card" id="income-card"><h3>收入构成</h3><div id="income-list"></div></div>
+        <div style="height:30px"></div>
       </div>
-      <div class="stats-card"><h3>大类支出占比</h3><canvas id="chart-ring" width="600" height="380"></canvas><div id="ring-legend"></div></div>
-      <div class="stats-card" id="top-card"><h3>大额支出 Top 5</h3><div id="top-list"></div></div>
-      <div class="stats-card" id="income-card"><h3>收入构成</h3><div id="income-list"></div></div>
-      <div style="height:30px"></div>
-    </div>
-  </section>
+    </section>
 
-  <!-- 储蓄罐页 -->
-  <section id="view-piggy" class="view">
-    <header class="topbar">
-      <nav class="page-tabs"><span class="page-tab" data-v="chat">记账</span><span class="page-tab" data-v="ledger">账本</span><span class="page-tab on hl" data-v="piggy">储蓄罐</span></nav>
-      <button class="icon-btn" id="btn-open-settings3" aria-label="设置"></button>
-    </header>
-    <div class="piggy-scroll" id="piggy-scroll"></div>
-  </section>
+    <!-- 储蓄罐页 -->
+    <section id="view-piggy" class="view">
+      <div class="piggy-scroll" id="piggy-scroll"></div>
+    </section>
 
-  <!-- 设置页 -->
-  <section id="view-settings" class="view">
-    <header class="topbar">
-      <button class="icon-btn" id="btn-settings-back"></button>
-      <h1><span class="hl">设置</span></h1><span style="width:36px"></span>
-    </header>
-    <div class="settings-scroll" id="settings-scroll"></div>
-  </section>
+    <!-- 设置页（设置已是固定顶栏标签，这里只保留返回按钮，避免重复标题） -->
+    <section id="view-settings" class="view">
+      <div class="subbar subbar-back">
+        <button class="icon-btn" id="btn-settings-back" aria-label="返回"></button>
+      </div>
+      <div class="settings-scroll" id="settings-scroll"></div>
+    </section>
 
-  <!-- 预算管理页 -->
-  <section id="view-budget" class="view">
-    <header class="topbar">
-      <button class="icon-btn" id="btn-budget-back"></button>
-      <h1><span class="hl">预算管理</span></h1><span style="width:36px"></span>
-    </header>
-    <div class="settings-scroll" id="budget-scroll"></div>
-  </section>
+    <!-- 预算管理页 -->
+    <section id="view-budget" class="view">
+      <div class="subbar">
+        <button class="icon-btn" id="btn-budget-back" aria-label="返回"></button>
+        <h1><span class="hl">预算管理</span></h1><span class="subbar-spacer"></span>
+      </div>
+      <div class="settings-scroll" id="budget-scroll"></div>
+    </section>
 
-  <!-- 分类管理页 -->
-  <section id="view-cats" class="view">
-    <header class="topbar">
-      <button class="icon-btn" id="btn-cats-back"></button>
-      <h1><span class="hl">分类管理</span></h1><span style="width:36px"></span>
-    </header>
-    <div class="settings-scroll" id="cats-scroll"></div>
-  </section>
+    <!-- 分类管理页 -->
+    <section id="view-cats" class="view">
+      <div class="subbar">
+        <button class="icon-btn" id="btn-cats-back" aria-label="返回"></button>
+        <h1><span class="hl">分类管理</span></h1><span class="subbar-spacer"></span>
+      </div>
+      <div class="settings-scroll" id="cats-scroll"></div>
+    </section>
+  </div>
 </div>
 
 <div id="modal-root"></div>

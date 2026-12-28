@@ -20,9 +20,9 @@
 
   let state = load();
   normalizeState();
-  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quickType: 'expense', statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
+  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quick: { mode: 'cats', type: 'expense', categoryId: null }, statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
   function resetUiForDataChange() {
-    ui.cycleStart = null; ui.flowSearch = ''; ui.quickType = 'expense';
+    ui.cycleStart = null; ui.flowSearch = ''; ui.quick = { mode: 'cats', type: 'expense', categoryId: null };
     ui.statsRange = 'month'; ui.statsMetric = 'expense'; ui.statsCycleIdx = 0; ui.statsWeekOffset = 0; ui.statsYear = new Date().getFullYear();
     ui.pendingImages = []; ui.imageNoSave = false;
   }
@@ -821,15 +821,38 @@
   function sum(records, type) { return roundMoney(records.filter(r => r.type === type).reduce((s, r) => s + (Number(r.amount) || 0), 0)); }
   function ledgerOf(catId) { return state.ledgers.find(l => l.categoryId === catId); }
 
-  // ---------- 视图切换（带平移动画） ----------
-  const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, stats: 3, settings: 4, budget: 5, cats: 6 };
+  // ---------- 视图切换（顶栏固定，仅下方内容区平移） ----------
+  const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, settings: 3, stats: 4, budget: 5, cats: 6 };
+  const TAB_FOR_VIEW = { chat: 'chat', ledger: 'ledger', piggy: 'piggy', settings: 'settings', stats: 'ledger', budget: 'ledger', cats: 'ledger' };
   let animating = false;
-  function renderTabs() {
-    $$('.page-tab').forEach(s => {
-      const on = s.dataset.v === ui.view;
+  function activeTabFor(view) { return TAB_FOR_VIEW[view] || 'chat'; }
+  function layoutTopbarRail() {
+    const rail = $('#top-tabs');
+    if (!rail) return;
+    const pad = Math.max(0, rail.clientWidth / 2) + 'px';
+    if (rail.style.paddingLeft !== pad) { rail.style.paddingLeft = pad; rail.style.paddingRight = pad; }
+  }
+  function centerActiveTab(active, smooth) {
+    const rail = $('#top-tabs');
+    if (!rail) return;
+    const tab = rail.querySelector(`.page-tab[data-v="${active}"]`);
+    if (!tab) return;
+    const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+    const target = Math.min(max, Math.max(0, tab.offsetLeft + tab.offsetWidth / 2 - rail.clientWidth / 2));
+    if (Math.abs(rail.scrollLeft - target) <= 1) return;
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const behavior = smooth && !reduce ? 'smooth' : 'auto';
+    if (rail.scrollTo) rail.scrollTo({ left: target, behavior }); else rail.scrollLeft = target;
+  }
+  function renderTabs(previewView, smooth) {
+    const active = activeTabFor(previewView || ui.view);
+    $$('#top-tabs .page-tab').forEach(s => {
+      const on = s.dataset.v === active;
       s.classList.toggle('on', on);
       s.classList.toggle('hl', on);
+      if (on) s.setAttribute('aria-current', 'page'); else s.removeAttribute('aria-current');
     });
+    centerActiveTab(active, smooth !== false);
   }
   function renderView(view) {
     if (view !== 'piggy') stopPiggyAnim();
@@ -839,13 +862,16 @@
     if (view === 'settings') renderSettings();
     if (view === 'budget') renderBudget();
     if (view === 'cats') renderCats();
-    if (view === 'chat') scrollChat();
+    if (view === 'chat') {
+      scrollChat();
+      if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
+    }
   }
   function show(view, forceDir) {
     const from = $('.view.active'), to = $(`#view-${view}`);
     if (!to || from === to || animating) { if (from === to) { /* 同页只刷新 */ } else return; }
     ui.view = view;
-    renderTabs();
+    renderTabs(undefined, true);
     renderView(view);
     if (!from || from === to) { to.classList.add('active'); return; }
     const dir = forceDir || (VIEW_ORDER[view] >= VIEW_ORDER[from.id.replace('view-', '')] ? 1 : -1);
@@ -1111,6 +1137,7 @@
     $('#chat-list').innerHTML = '';
     state.chat.forEach(appendMsg);
     scrollChat();
+    if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
   }
   function scrollChat() { const el = $('#chat-list'); requestAnimationFrame(() => el.scrollTop = el.scrollHeight); }
 
@@ -1130,6 +1157,7 @@
     const ids = addRecords([item]);
     replyRecords(ids);
     state.lastAction = { type: 'add', recordIds: ids }; save();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
   }
   // 全部大类选择弹层（分类多的时候，聊天里只放几个按钮）
   function openCategoryPicker(title, onPick) {
@@ -1209,6 +1237,7 @@
       state.lastAction = null; save();
       settlePiggy();
       addMsg('bot', `已撤销 ${removed.length} 笔记录。`);
+      if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     } else addMsg('bot', '没有可撤销的记录了。');
   }
 
@@ -1401,6 +1430,7 @@
         }
         for (const it of pending) askCategory(it, rawText);
         if (!ok.length && !pending.length) addMsg('bot', '没识别到有效金额，试试“午饭 15”这样写。');
+        if (ok.length && typeof refreshQuickPresets === 'function') refreshQuickPresets();
         break;
       }
       case 'invalid': addMsg('bot', '没看懂这笔。可以写“午饭 15”“打车 18.5”，或发“帮助”看用法。'); break;
@@ -1498,14 +1528,6 @@
       $$('#subledger-list .subledger-card').forEach(el => el.onclick = () => openLedgerModal(null, el.dataset.ledger));
     }
 
-    // 记一笔快捷（支出/收入切换）
-    $$('#quick-type button').forEach(b => b.classList.toggle('sel', b.dataset.t === ui.quickType));
-    const qc = $('#quick-cats');
-    qc.innerHTML = ui.quickType === 'expense'
-      ? CATEGORIES.map(c => `<button class="quick-cat" data-cat="${esc(c.id)}">${catIconSvg(c, 46)}<span>${esc(c.name)}</span></button>`).join('')
-      : `<button class="quick-cat" data-cat="__income">${iconSvg('income', 46)}<span>收入</span></button>`;
-    $$('#quick-cats .quick-cat').forEach(b => b.onclick = () => openRecordModal(null, b.dataset.cat === '__income' ? 'income' : 'expense', b.dataset.cat === '__income' ? null : b.dataset.cat));
-
     renderFlow(recs);
   }
 
@@ -1529,14 +1551,181 @@
         ${items.map(r => `<div class="flow-item" data-id="${esc(r.id)}">${r.type === 'income' ? iconSvg('income', 42) : catIconSvg(r.categoryId, 42)}
           <div class="info"><div class="cat">${isTransfer(r) ? `储蓄罐转账 <span class="transfer-tag">转账</span>` : r.type === 'income' ? esc(r.incomeCat || '收入') : esc(catName(r.categoryId))}</div><div class="note">${esc(r.note) || r.date}</div></div>
           <div class="amt ${r.type === 'income' ? 'income' : ''}">${r.type === 'income' ? '+' : '-'}${money(r.amount)}</div></div>`).join('')}</div>`;
-    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回聊天页发一句“午饭 15”试试。'}</div>`;
+    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回记账页点快捷分类或发一句“午饭 15”试试。'}</div>`;
     $$('#flow-list .flow-item').forEach(el => el.onclick = () => openRecordModal(state.records.find(r => r.id === el.dataset.id)));
     $$('#flow-list .flow-day-head .date').forEach(el => el.onclick = () => { ui.flowSearch = el.dataset.day; $('#flow-search').value = el.dataset.day; renderFlow(cycleRecords(activeCycle())); });
+  }
+
+  // ---------- 记账页快捷预设：收入置顶 + 支出分类按使用频率排序 + 预设金额一键记账 ----------
+  const QUICK_AMOUNTS = [5, 10, 20, 30, 50, 100];
+  const QUICK_PINNED_ORDER = ['dining', 'social']; // 默认：餐饮第一、人情第二，其余按分类默认顺序
+  let quickResetTimer = null;
+
+  function quickInitialState() { return { mode: 'cats', type: 'expense', categoryId: null }; }
+  function quickDefaultCategories(categories) {
+    const list = (categories || CATEGORIES).filter(c => c && !c.system);
+    const out = [];
+    for (const id of QUICK_PINNED_ORDER) { const c = list.find(x => x.id === id); if (c) out.push(c); }
+    for (const c of list) if (!out.includes(c)) out.push(c);
+    return out;
+  }
+  // 频率直接从 records 推导（不改 state schema，历史/导入数据天然兼容）：只统计普通支出，排除转账/收入/未分类
+  function quickPresetCategories(records, categories) {
+    const order = quickDefaultCategories(categories);
+    const counts = {};
+    for (const r of records || []) {
+      if (!r || r.type !== 'expense' || isTransfer(r) || !r.categoryId) continue;
+      counts[r.categoryId] = (counts[r.categoryId] || 0) + 1;
+    }
+    return order.map((c, idx) => ({ c, idx, count: counts[c.id] || 0 }))
+      .sort((a, b) => (b.count - a.count) || (a.idx - b.idx))
+      .map(x => x.c);
+  }
+  function quickPresetSelectCategory(st, categoryId, categories) {
+    const c = (categories || CATEGORIES).find(x => x.id === categoryId);
+    if (!c || c.system) return st;
+    return { mode: 'amounts', type: 'expense', categoryId: c.id };
+  }
+  function quickPresetSelectIncome(st) { return { mode: 'amounts', type: 'income', categoryId: null }; }
+  // 生成传给 addRecords 的记录载荷；分类/金额非法返回 null，不绕过 addRecords/normalize/储蓄罐对账
+  function quickPresetRecord(st, amount, date) {
+    const raw = Number(amount);
+    const amt = roundMoney(raw);
+    if (!st || !Number.isFinite(raw) || !(amt > 0)) return null;
+    const day = Parser.isValidDate(date) ? date : todayStr();
+    if (st.type === 'income') return { type: 'income', amount: amt, incomeCat: '其他', date: day, note: '' };
+    const c = st.categoryId ? CATEGORY_MAP[st.categoryId] : null;
+    if (!c || c.system) return null;
+    return { type: 'expense', amount: amt, categoryId: c.id, date: day, note: '' };
+  }
+
+  // ---- UI 渲染与动画（FLIP + 进出场 opacity/transform） ----
+  function quickPrefersReducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+  function quickHost() { return typeof document !== 'undefined' ? document.getElementById('quick-presets') : null; }
+  function refreshQuickPresets(animate) {
+    if (!quickHost()) return;
+    renderQuickPresets(animate !== false);
+  }
+  function quickCaptureRects(host) {
+    const map = new Map();
+    host.querySelectorAll('[data-qp-key]').forEach(el => {
+      const r = el.getBoundingClientRect();
+      map.set(el.dataset.qpKey, { left: r.left, top: r.top, width: r.width, height: r.height, html: el.outerHTML });
+    });
+    return map;
+  }
+  function renderQuickPresets(animate) {
+    const host = quickHost();
+    if (!host) return;
+    const reduced = quickPrefersReducedMotion();
+    const doAnim = animate !== false && !reduced;
+    const prev = doAnim ? quickCaptureRects(host) : null;
+    const hostRect = host.getBoundingClientRect();
+    const prevScroll = host.scrollLeft;
+    if (!ui.quick) ui.quick = quickInitialState();
+    const st = ui.quick;
+    const cats = quickPresetCategories(state.records, CATEGORIES);
+    const parts = [], keys = new Set();
+    const add = (key, html) => { keys.add(key); parts.push(html); };
+    const incomeOn = st.mode === 'amounts' && st.type === 'income';
+    add('income', `<button type="button" class="qp-chip qp-income${incomeOn ? ' on' : ''}" data-qp-key="income" data-qp="income" aria-pressed="${incomeOn}">${iconSvg('income', 18)}<span>收入</span></button>`);
+    parts.push('<span class="qp-sep" aria-hidden="true"></span>');
+    if (st.mode === 'cats') {
+      cats.forEach((c, i) => add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat" style="--qp-i:${i}" data-qp-key="cat:${esc(c.id)}" data-qp="cat" data-cat="${esc(c.id)}">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`));
+    } else {
+      if (st.type === 'expense') {
+        const c = catOf(st.categoryId);
+        add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat on" data-qp-key="cat:${esc(c.id)}" data-qp="back" data-cat="${esc(c.id)}" title="返回分类列表" aria-label="${esc(c.name)}，点击返回分类列表">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`);
+        parts.push('<span class="qp-sep qp-sep-soft" aria-hidden="true"></span>');
+      }
+      QUICK_AMOUNTS.forEach((amt, i) => add('amt:' + amt, `<button type="button" class="qp-chip qp-amt" style="--qp-i:${i}" data-qp-key="amt:${amt}" data-qp="amt" data-amt="${amt}" aria-label="记 ${amt} 元">¥${amt}</button>`));
+    }
+    host.innerHTML = parts.join('');
+    host.scrollLeft = 0;
+    // 离场标签做短暂 ghost 淡出，避免直接跳变
+    if (prev) {
+      const ghosts = [];
+      prev.forEach((old, key) => { if (!keys.has(key)) ghosts.push(old); });
+      if (ghosts.length) {
+        const frag = document.createDocumentFragment();
+        ghosts.forEach(old => {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = old.html;
+          const el = wrap.firstElementChild;
+          if (!el) return;
+          el.classList.add('qp-ghost');
+          el.style.left = (old.left - hostRect.left + prevScroll) + 'px';
+          el.style.top = (old.top - hostRect.top) + 'px';
+          el.style.width = old.width + 'px';
+          el.style.height = old.height + 'px';
+          el.style.margin = '0';
+          frag.appendChild(el);
+        });
+        host.appendChild(frag);
+        requestAnimationFrame(() => { if (host.isConnected) host.querySelectorAll('.qp-ghost').forEach(el => el.classList.add('out')); });
+        setTimeout(() => { if (host.isConnected) host.querySelectorAll('.qp-ghost').forEach(el => el.remove()); }, 220);
+      }
+    }
+    host.querySelectorAll('[data-qp]').forEach(btn => { btn.onclick = () => onQuickPresetClick(btn); });
+    if (doAnim) {
+      host.querySelectorAll('[data-qp-key]').forEach(el => {
+        const key = el.dataset.qpKey, old = prev.get(key);
+        if (old) {
+          const now = el.getBoundingClientRect();
+          const dx = old.left - now.left, dy = old.top - now.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            el.style.transition = 'none';
+            el.style.transform = `translate(${dx}px, ${dy}px)`;
+            el.getBoundingClientRect();
+            requestAnimationFrame(() => {
+              if (!el.isConnected) return;
+              el.style.transition = 'transform .26s cubic-bezier(.2,.7,.25,1)';
+              el.style.transform = '';
+              setTimeout(() => { if (el.isConnected) el.style.transition = ''; }, 290);
+            });
+          }
+        } else {
+          el.classList.add('qp-enter');
+          setTimeout(() => { if (el.isConnected) el.classList.remove('qp-enter'); }, 520);
+        }
+      });
+    }
+  }
+  function onQuickPresetClick(btn) {
+    const kind = btn.dataset.qp;
+    const st = ui.quick || quickInitialState();
+    if (kind === 'cat') {
+      const next = quickPresetSelectCategory(st, btn.dataset.cat, CATEGORIES);
+      if (next === st) return;
+      ui.quick = next; haptic(18); renderQuickPresets(true);
+    } else if (kind === 'income') {
+      if (st.mode === 'amounts' && st.type === 'income') return;
+      ui.quick = quickPresetSelectIncome(st); haptic(18); renderQuickPresets(true);
+    } else if (kind === 'back') {
+      ui.quick = quickInitialState(); haptic(12); renderQuickPresets(true);
+    } else if (kind === 'amt') {
+      quickRecordFromPreset(Number(btn.dataset.amt), btn);
+    }
+  }
+  function quickRecordFromPreset(amount, btn) {
+    const st = ui.quick || quickInitialState();
+    const payload = quickPresetRecord(st, amount, todayStr());
+    if (!payload) { toast('先选一个分类'); return; }
+    const ids = addRecords([payload]);
+    if (!ids || !ids.length) { toast('金额无效'); return; }
+    state.lastAction = { type: 'add', recordIds: ids }; save();
+    haptic(25);
+    if (btn && btn.isConnected) btn.classList.add('qp-hit');
+    replyRecords(ids);
+    if (quickResetTimer) clearTimeout(quickResetTimer);
+    const reset = () => { quickResetTimer = null; ui.quick = quickInitialState(); renderQuickPresets(true); };
+    if (quickPrefersReducedMotion()) reset(); else quickResetTimer = setTimeout(reset, 180);
   }
 
   // ---------- 记一笔弹层 ----------
   function refreshAfterRecordChange() {
     renderLedger();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     if (ui.view === 'chat') renderChat();
     else if (ui.view === 'stats') renderStats();
     else if (ui.view === 'piggy') renderPiggy();
@@ -2698,16 +2887,17 @@
   }
   const go = (v, dir) => { haptic(30); show(v, dir); };
 
-  const MAIN_VIEWS = ['chat', 'ledger', 'piggy'];
+  const MAIN_VIEWS = ['chat', 'ledger', 'piggy', 'settings'];
   let touchX = 0, touchY = 0, touchStartTime = 0, touching = false;
   let dragging = false, dragFrom = null, dragTo = null, dragTarget = '', dragDir = 0, dragDx = 0;
+  let dragPreviewTarget = '';
   let suppressClick = false;
 
+  // 循环：记账 → 账本 → 储蓄罐 → 设置 → 记账（右滑反向）
   function dragDestination(view, dx) {
-    if (view === 'chat') return dx < 0 ? 'ledger' : 'piggy';
-    if (view === 'ledger') return dx < 0 ? 'piggy' : 'chat';
-    if (view === 'piggy') return dx < 0 ? 'chat' : 'ledger';
-    return null;
+    const i = MAIN_VIEWS.indexOf(view);
+    if (i < 0) return null;
+    return MAIN_VIEWS[(i + (dx < 0 ? 1 : -1) + MAIN_VIEWS.length) % MAIN_VIEWS.length];
   }
   function prepareDrag(dx) {
     dragTarget = dragDestination(ui.view, dx);
@@ -2727,6 +2917,11 @@
     return true;
   }
   function pageWidth(el) { return el?.clientWidth || window.innerWidth || 360; }
+  function updateDragPreview(target) {
+    if (dragPreviewTarget === target) return;
+    dragPreviewTarget = target;
+    renderTabs(target, false);
+  }
   function moveDrag(dx) {
     const w = pageWidth(dragFrom);
     const sensitivity = (220 - (state.settings.swipeThreshold || 80)) / 2;
@@ -2735,6 +2930,9 @@
     dragDx = Math.max(-w, Math.min(w, dx * gain));
     dragFrom.style.transform = `translateX(${dragDx}px)`;
     dragTo.style.transform = `translateX(${dragDir * w + dragDx}px)`;
+    // 拖动越过吸附阈值就实时把顶栏高亮/居中切到目标页；拉回阈值内恢复当前页
+    const threshold = w * (state.settings.snapPercent || 22) / 100;
+    updateDragPreview(Math.abs(dragDx) >= threshold ? dragTarget : ui.view);
   }
   function blockDragClick() {
     suppressClick = true;
@@ -2755,7 +2953,9 @@
     from.style.transition = tr; to.style.transition = tr;
     from.style.transform = `translateX(${commit ? -dir * w : 0}px)`;
     to.style.transform = `translateX(${commit ? 0 : dir * w}px)`;
-    if (commit) { ui.view = target; renderTabs(); haptic(30); }
+    if (commit) { ui.view = target; renderTabs(undefined, true); haptic(30); }
+    else renderTabs(undefined, false);
+    dragPreviewTarget = '';
     setTimeout(() => {
       from.classList.remove('anim');
       to.classList.remove('anim');
@@ -2773,8 +2973,8 @@
 
   document.addEventListener('touchstart', (e) => {
     if (!e.touches || !e.touches.length || animating || $('.modal-mask') || !MAIN_VIEWS.includes(ui.view)) return;
-    // 表单、按钮、快捷分类与分段控件：保留自身点击/横滑，不启动页面拖动
-    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-card, .quick-cats, .seg')) return;
+    // 表单、按钮、快捷预设与分段控件：保留自身点击/横滑，不启动页面拖动
+    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-presets, .seg')) return;
     touchX = e.touches[0].clientX; touchY = e.touches[0].clientY;
     touchStartTime = performance.now();
     touching = true; dragging = false; dragDx = 0;
@@ -2816,17 +3016,14 @@
   }, { passive: false });
 
   // ---------- 事件绑定 ----------
-  $$('.page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== ui.view) go(s.dataset.v); });
-  $('#btn-open-settings').onclick = () => show('settings');
-  $('#btn-open-settings2').onclick = () => show('settings');
-  $('#btn-open-settings3').onclick = () => show('settings');
+  $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
+  window.addEventListener('resize', () => { layoutTopbarRail(); renderTabs(undefined, false); });
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');
   $('#btn-cats-back').onclick = () => show('budget');
   $('#btn-stats-back').onclick = () => show('ledger');
   $('#btn-cycle').onclick = pickCycle;
   $('#btn-add-ledger').onclick = () => openLedgerModal();
-  $('#btn-fab').onclick = () => openRecordModal();
   function syncSendBtn() { $('#btn-send').disabled = !$('#chat-input').value.trim() && !ui.pendingImages.length; }
   $('#btn-chat-image').innerHTML = uiIcon('image', 23);
   $('#btn-chat-image').onclick = () => $('#chat-image-input').click();
@@ -2837,7 +3034,6 @@
   $('#btn-send').onclick = sendChat;
   $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
   $('#flow-search').addEventListener('input', (e) => { ui.flowSearch = e.target.value; renderFlow(cycleRecords(activeCycle())); });
-  $$('#quick-type button').forEach(b => b.onclick = () => { ui.quickType = b.dataset.t; renderLedger(); });
 
   // 统计页交互
   $$('#stats-seg button').forEach(b => b.onclick = () => { ui.statsRange = b.dataset.r; if (ui.statsRange === 'custom' && !$('#stats-from').value) { $('#stats-from').value = currentCycle(); $('#stats-to').value = todayStr(); } renderStats(); });
@@ -2906,12 +3102,10 @@
   await initImageStore();
   await migrateChatImages();
   applyTheme();
-  renderTabs();
+  layoutTopbarRail();
+  renderTabs(undefined, false);
   settlePiggy();
   save(); // 首次启动/迁移后立即落盘规范化状态，后续测试与下次启动读到同一份数据
-  $('#btn-open-settings').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings2').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings3').innerHTML = uiIcon('settings', 24);
   $('#btn-stats-back').innerHTML = uiIcon('back', 24);
   $('#btn-settings-back').innerHTML = uiIcon('back', 24);
   $('#btn-budget-back').innerHTML = uiIcon('back', 24);

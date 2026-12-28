@@ -1,6 +1,7 @@
   // ---------- 记一笔弹层 ----------
   function refreshAfterRecordChange() {
     renderLedger();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     if (ui.view === 'chat') renderChat();
     else if (ui.view === 'stats') renderStats();
     else if (ui.view === 'piggy') renderPiggy();

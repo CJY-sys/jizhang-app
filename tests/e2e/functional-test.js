@@ -47,7 +47,7 @@ const mock = http.createServer((req, res) => {
     r.onsuccess = () => { const db = r.result; const q = db.transaction('images', 'readonly').objectStore('images').count(); q.onsuccess = () => { res(q.result); db.close(); }; };
     r.onerror = () => res(-1);
   }));
-  const go = async (view) => { await page.evaluate(v => { if (v === 'chat') document.querySelector('.page-tab[data-v="chat"]').click(); else if (v === 'ledger') document.querySelector('.page-tab[data-v="ledger"]').click(); else if (v === 'piggy') document.querySelector('.page-tab[data-v="piggy"]').click(); else if (v === 'settings') document.querySelector('#btn-open-settings').click(); }, view); await page.waitForTimeout(450); };
+  const go = async (view) => { await page.evaluate(v => { if (v === 'chat') document.querySelector('.page-tab[data-v="chat"]').click(); else if (v === 'ledger') document.querySelector('.page-tab[data-v="ledger"]').click(); else if (v === 'piggy') document.querySelector('.page-tab[data-v="piggy"]').click(); else if (v === 'settings') document.querySelector('.page-tab[data-v="settings"]').click(); }, view); await page.waitForTimeout(450); };
   const lastUser = () => page.evaluate(() => { const c = JSON.parse(localStorage.getItem('ledgerApp.v1')).chat.filter(m => m.role === 'user').pop(); return { images: c.images, imageIds: c.imageIds, text: c.text }; });
   try {
     // ---------- 1. 旧格式数据自动迁移 ----------

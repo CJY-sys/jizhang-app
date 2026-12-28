@@ -19,9 +19,9 @@
 
   let state = load();
   normalizeState();
-  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quickType: 'expense', statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
+  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quick: { mode: 'cats', type: 'expense', categoryId: null }, statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
   function resetUiForDataChange() {
-    ui.cycleStart = null; ui.flowSearch = ''; ui.quickType = 'expense';
+    ui.cycleStart = null; ui.flowSearch = ''; ui.quick = { mode: 'cats', type: 'expense', categoryId: null };
     ui.statsRange = 'month'; ui.statsMetric = 'expense'; ui.statsCycleIdx = 0; ui.statsWeekOffset = 0; ui.statsYear = new Date().getFullYear();
     ui.pendingImages = []; ui.imageNoSave = false;
   }

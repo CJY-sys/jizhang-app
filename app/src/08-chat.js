@@ -164,6 +164,7 @@
     $('#chat-list').innerHTML = '';
     state.chat.forEach(appendMsg);
     scrollChat();
+    if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
   }
   function scrollChat() { const el = $('#chat-list'); requestAnimationFrame(() => el.scrollTop = el.scrollHeight); }
 
@@ -183,6 +184,7 @@
     const ids = addRecords([item]);
     replyRecords(ids);
     state.lastAction = { type: 'add', recordIds: ids }; save();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
   }
   // 全部大类选择弹层（分类多的时候，聊天里只放几个按钮）
   function openCategoryPicker(title, onPick) {
@@ -262,6 +264,7 @@
       state.lastAction = null; save();
       settlePiggy();
       addMsg('bot', `已撤销 ${removed.length} 笔记录。`);
+      if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     } else addMsg('bot', '没有可撤销的记录了。');
   }
 
@@ -454,6 +457,7 @@
         }
         for (const it of pending) askCategory(it, rawText);
         if (!ok.length && !pending.length) addMsg('bot', '没识别到有效金额，试试“午饭 15”这样写。');
+        if (ok.length && typeof refreshQuickPresets === 'function') refreshQuickPresets();
         break;
       }
       case 'invalid': addMsg('bot', '没看懂这笔。可以写“午饭 15”“打车 18.5”，或发“帮助”看用法。'); break;
