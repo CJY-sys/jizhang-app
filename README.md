@@ -2,7 +2,7 @@
 
 一款纯离线的安卓记账应用：用一句话记账，自动归类，查看账本与统计，每期把结余存进储蓄罐。核心功能不联网；AI 识别与问答是可选功能，默认关闭。
 
-当前版本：**v2.4 (42)** · Android 8.0+（minSdk 26 / targetSdk 34）· 包名 `com.jizhang.app`
+当前版本：**v2.5 (43)** · Android 8.0+（minSdk 26 / targetSdk 34）· 包名 `com.jizhang.app`
 
 <img src="android/icon.png" width="160" alt="记账 App 图标">
 
@@ -23,16 +23,16 @@
 
 ## 安装
 
-已构建的 Android 安装包以 **`jizhang-app-v2.4.apk`**（v2.4 / versionCode 42）作为 GitHub Release 附件发布；它由构建脚本生成的 `记账.apk` 重命名而来。源码仓库按 `.gitignore` 不跟踪 `*.apk`。[下载 v2.4](https://github.com/CJY-sys/jizhang-app/releases/tag/v2.4)。
+已构建的 Android 安装包以 **`jizhang-app-v2.5.apk`**（v2.5 / versionCode 43）作为 GitHub Release 附件发布；它由构建脚本生成的 `记账.apk` 重命名而来。源码仓库按 `.gitignore` 不跟踪 `*.apk`。[下载 v2.5](https://github.com/CJY-sys/jizhang-app/releases/tag/v2.5)。
 
 - 传到安卓手机后直接安装；首次安装需允许「安装未知来源应用」。
 - 当前 APK 为 **debug 签名**，适合个人自用与测试；同签名可覆盖升级并保留数据。
 - 卸载 App 会删除本地数据，换机或卸载前请先在「设置 → 数据」导出 JSON 备份。
 
-SHA-256（v2.4 APK）：
+SHA-256（v2.5 APK）：
 
 ```text
-B232EDE6EF1438AC5B698DACEEB2840E9603ECCE75C9EA0903226E3E06AE0EB6
+E3CFDD32A3FBE40ECDD62EC8275D6F9F0E02B27F36F7BF1E21AE976BC1866D02
 ```
 
 ## 技术形态
