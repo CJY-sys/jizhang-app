@@ -81,7 +81,7 @@
         <div class="set-row"><span class="desc">兼容 OpenAI /v1/chat/completions；Key 只存本机，AI 总结时会发送账目摘要与近期流水</span><button class="mini-btn" id="s-ai-test">测试连接</button></div>
       </div>
       <div class="set-group"><h3>数据</h3>
-        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 API Key）</span><button class="mini-btn" id="s-export">导出</button></div>
+        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 AI / 语音服务密钥）</span><button class="mini-btn" id="s-export">导出</button></div>
         <div class="set-row"><span>导入备份</span><button class="mini-btn" id="s-import">导入</button></div>
         <div class="set-row"><span>导出流水 CSV</span><button class="mini-btn" id="s-csv">导出</button></div>
         <div class="set-row"><span class="danger-text">清空全部数据</span><button class="mini-btn danger-text" id="s-clear">清空</button></div>

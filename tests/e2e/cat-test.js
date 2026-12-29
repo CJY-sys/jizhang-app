@@ -26,7 +26,7 @@ let page;
     if (!(await page.locator('#view-budget.active').count())) {
       if (await page.locator('#view-stats.active').count()) { await page.click('#btn-stats-back'); await page.waitForTimeout(350); }
       if (!(await page.locator('#view-ledger.active').count())) {
-        const tab = page.locator('.view.active .page-tab[data-v="ledger"]');
+        const tab = page.locator('.page-tab[data-v="ledger"]');
         if (await tab.count()) { await tab.first().click(); await page.waitForTimeout(350); }
       }
       await page.click('#btn-budget-mgr'); await page.waitForTimeout(350);
@@ -36,7 +36,7 @@ let page;
   const backToChat = async () => {
     await page.click('#btn-cats-back'); await page.waitForTimeout(350);
     await page.click('#btn-budget-back'); await page.waitForTimeout(350);
-    await page.click('.view.active .page-tab[data-v="chat"]'); await page.waitForTimeout(350);
+    await page.click('.page-tab[data-v="chat"]'); await page.waitForTimeout(350);
   };
   try {
     await page.goto('http://127.0.0.1:8124/');
@@ -49,14 +49,14 @@ let page;
     const init = await page.evaluate(() => ({ n: CATEGORIES.length, last: CATEGORIES[CATEGORIES.length - 1].name, first: CATEGORIES[0].name, uncat: CATEGORY_MAP.uncat.name }));
     ok('初始 12 个大类（11 内置 + 未分类）', init.n === 12 && init.last === '未分类' && init.first === '餐饮', JSON.stringify(init));
     // 分类管理入口已从设置页移到「账本 → 预算管理 → 子账本下面」
-    await page.click('.view.active .page-tab[data-v="ledger"]'); await page.waitForTimeout(350);
+    await page.click('.page-tab[data-v="ledger"]'); await page.waitForTimeout(350);
     await page.click('#btn-budget-mgr'); await page.waitForTimeout(350);
     const groupIds = await page.evaluate(() => [...document.querySelectorAll('#budget-scroll .set-group')].map(g => g.id).filter(Boolean));
     ok('预算管理页：分类组在子账本下面', groupIds.includes('set-ledgers') && groupIds.includes('set-cats') && groupIds.indexOf('set-cats') > groupIds.indexOf('set-ledgers'), groupIds.join(','));
     ok('预算管理页有分类管理按钮', await page.locator('#set-cats #b-cats').count() === 1);
     await shot('0-budget-groups');
     await page.click('#btn-budget-back'); await page.waitForTimeout(350);
-    await page.click('#btn-open-settings2'); await page.waitForTimeout(350);
+    await page.click('#btn-open-settings'); await page.waitForTimeout(350);
     ok('设置页已移除分类入口', await page.locator('#s-cats').count() === 0);
     await page.click('#btn-settings-back'); await page.waitForTimeout(350);
     await page.click('#btn-budget-mgr'); await page.waitForTimeout(350);
@@ -155,10 +155,10 @@ let page;
     r = await lastRec();
     const shoubanId = s.customCats[1].id;
     ok('“手办 200” 归自建大类（原本娱乐）', r.categoryId === shoubanId, r.categoryId);
-    await page.click('.view.active .page-tab[data-v="ledger"]'); await page.waitForTimeout(450);
-    const q = await page.evaluate(() => ({ imgs: [...document.querySelectorAll('#quick-cats img.icon-img')].map(i => i.naturalWidth), tiles: document.querySelectorAll('#quick-cats .icon-text').length, n: document.querySelectorAll('#quick-cats .quick-cat').length }));
-    ok('账本页快捷分类：图片图标 + 首字色块都在', q.n === 14 && q.imgs.length === 2 && q.imgs.every(w => w > 0) && q.tiles === 1, JSON.stringify(q));
-    await shot('7-ledger-custom');
+    await page.click('.page-tab[data-v="chat"]'); await page.waitForTimeout(350);
+    const q = await page.evaluate(() => ({ imgs: [...document.querySelectorAll('#quick-presets img.icon-img')].map(i => i.naturalWidth), tiles: document.querySelectorAll('#quick-presets .icon-text').length, n: document.querySelectorAll('#quick-presets .qp-cat').length }));
+    ok('记账页快捷预设：图片图标 + 首字色块都在（未分类不参与）', q.n === 13 && q.imgs.length === 1 && q.imgs.every(w => w > 0) && q.tiles === 1, JSON.stringify(q));
+    await shot('7-quick-presets');
 
     // ---------- 6. 子账本自定义识别词（旧问题） ----------
     await page.click('#btn-add-ledger'); await page.waitForTimeout(250);
@@ -168,7 +168,7 @@ let page;
     await page.click('#l-save'); await page.waitForTimeout(300);
     s = await ls();
     ok('子账本识别词进语料库', s.catKeywords.dining.join(',') === '公司食堂,加班餐' && s.ledgers[0].categoryId === 'dining', JSON.stringify(s.catKeywords.dining));
-    await page.click('.view.active .page-tab[data-v="chat"]'); await page.waitForTimeout(350);
+    await page.click('.page-tab[data-v="chat"]'); await page.waitForTimeout(350);
     await send('公司食堂 30');
     r = await lastRec();
     ok('“公司食堂 30” 归餐饮并进子账本', r.categoryId === 'dining' && r.ledgerId === s.ledgers[0].id, r.categoryId + ' ' + r.ledgerId);
@@ -190,12 +190,12 @@ let page;
     ok('流水归到未分类且没被删', moved && moved.categoryId === 'uncat' && s.records.length === 8 && s.ledgers.length === 1, JSON.stringify(moved));
     await shot('9-after-delete');
     await backToChat();
-    await page.click('.view.active .page-tab[data-v="ledger"]'); await page.waitForTimeout(450);
+    await page.click('.page-tab[data-v="ledger"]'); await page.waitForTimeout(450);
     const flowCats = await page.evaluate(() => [...document.querySelectorAll('#flow-list .flow-item .cat')].map(e => e.textContent.trim()));
     ok('流水列表显示未分类', flowCats.includes('未分类'), flowCats.join('|'));
 
     // ---------- 8. 选类：常用按钮 + 全部大类弹层 ----------
-    await page.click('.view.active .page-tab[data-v="chat"]'); await page.waitForTimeout(350);
+    await page.click('.page-tab[data-v="chat"]'); await page.waitForTimeout(350);
     await send('随便什么 33');
     const btns = await page.evaluate(() => [...document.querySelectorAll('#chat-list .msg:last-child .msg-actions button')].map(b => b.textContent));
     ok('未识别时给常用大类 + 全部大类', btns.length === 7 && btns[btns.length - 1] === '全部大类…', btns.join('|'));
@@ -207,14 +207,9 @@ let page;
     s = await ls();
     ok('弹层选宠物后入账并记住这个词', r.categoryId === petId && (s.learned[petId] || []).includes('随便什么'), JSON.stringify(s.learned[petId]));
 
-    // ---------- 9. 记一笔弹层 / 统计页 ----------
-    await page.click('.view.active .page-tab[data-v="ledger"]'); await page.waitForTimeout(450);
-    await page.click('#btn-fab'); await page.waitForTimeout(250);
-    ok('记一笔弹层 13 个大类', await page.locator('#m-cats .quick-cat').count() === 13);
-    await page.click('#m-cats [data-cat="uncat"]'); await page.fill('#m-amount', '6.6'); await page.fill('#m-note', '先放着');
-    await page.click('#m-save'); await page.waitForTimeout(300);
-    r = await lastRec();
-    ok('手动记一笔到未分类', r.categoryId === 'uncat' && r.amount === 6.6);
+    // ---------- 9. 账本页已移除记一笔入口 / 统计页 ----------
+    await page.click('.page-tab[data-v="ledger"]'); await page.waitForTimeout(450);
+    ok('账本页已移除快捷记一笔与悬浮按钮', await page.locator('#quick-cats, #quick-type, #btn-fab').count() === 0);
     await page.click('#btn-stats'); await page.waitForTimeout(450);
     const legend = await page.evaluate(() => [...document.querySelectorAll('#ring-legend .legend-row')].map(e => e.textContent.trim()));
     ok('统计页占比含未分类', legend.some(t => t.startsWith('未分类')), legend.join('|'));
@@ -222,7 +217,7 @@ let page;
     await page.click('#btn-stats-back'); await page.waitForTimeout(350);
 
     // ---------- 10. 备份导出 → 清空 → 导入 ----------
-    await page.click('#btn-open-settings2'); await page.waitForTimeout(350);
+    await page.click('#btn-open-settings'); await page.waitForTimeout(350);
     const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#s-export')]);
     const file = path.join(SHOTS, 'backup.json');
     await dl.saveAs(file);

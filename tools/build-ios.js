@@ -1,4 +1,5 @@
 // 生成 iOS 单文件版：所有 CSS/JS/176 帧小猪内联进一个 HTML，可离线、可添加主屏幕
+// 用法：node tools/build-ios.js [输出文件路径]（默认输出到项目 dist/记账-iOS版.html）
 const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
@@ -33,9 +34,8 @@ if (/src="(icons|keywords|parser|version|app)\.js"|href="style\.css"/.test(html)
   throw new Error('有资源未内联成功');
 }
 
-const out1 = path.join(root, '记账-iOS版.html');
-const out2 = 'C:\\Users\\cao\\Desktop\\记账-iOS版.html';
-fs.writeFileSync(out1, html);
-fs.writeFileSync(out2, html);
-console.log('iOS 单文件版已生成:', out1, '与桌面副本');
+const out = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'dist', '记账-iOS版.html');
+fs.mkdirSync(path.dirname(out), { recursive: true });
+fs.writeFileSync(out, html);
+console.log('iOS 单文件版已生成:', out);
 console.log('大小:', (Buffer.byteLength(html) / 1024 / 1024).toFixed(2), 'MB');

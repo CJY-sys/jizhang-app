@@ -75,14 +75,6 @@
       $$('#subledger-list .subledger-card').forEach(el => el.onclick = () => openLedgerModal(null, el.dataset.ledger));
     }
 
-    // 记一笔快捷（支出/收入切换）
-    $$('#quick-type button').forEach(b => b.classList.toggle('sel', b.dataset.t === ui.quickType));
-    const qc = $('#quick-cats');
-    qc.innerHTML = ui.quickType === 'expense'
-      ? CATEGORIES.map(c => `<button class="quick-cat" data-cat="${esc(c.id)}">${catIconSvg(c, 46)}<span>${esc(c.name)}</span></button>`).join('')
-      : `<button class="quick-cat" data-cat="__income">${iconSvg('income', 46)}<span>收入</span></button>`;
-    $$('#quick-cats .quick-cat').forEach(b => b.onclick = () => openRecordModal(null, b.dataset.cat === '__income' ? 'income' : 'expense', b.dataset.cat === '__income' ? null : b.dataset.cat));
-
     renderFlow(recs);
   }
 
@@ -106,7 +98,7 @@
         ${items.map(r => `<div class="flow-item" data-id="${esc(r.id)}">${r.type === 'income' ? iconSvg('income', 42) : catIconSvg(r.categoryId, 42)}
           <div class="info"><div class="cat">${isTransfer(r) ? `储蓄罐转账 <span class="transfer-tag">转账</span>` : r.type === 'income' ? esc(r.incomeCat || '收入') : esc(catName(r.categoryId))}</div><div class="note">${esc(r.note) || r.date}</div></div>
           <div class="amt ${r.type === 'income' ? 'income' : ''}">${r.type === 'income' ? '+' : '-'}${money(r.amount)}</div></div>`).join('')}</div>`;
-    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回聊天页发一句“午饭 15”试试。'}</div>`;
+    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回记账页点快捷分类或发一句“午饭 15”试试。'}</div>`;
     $$('#flow-list .flow-item').forEach(el => el.onclick = () => openRecordModal(state.records.find(r => r.id === el.dataset.id)));
     $$('#flow-list .flow-day-head .date').forEach(el => el.onclick = () => { ui.flowSearch = el.dataset.day; $('#flow-search').value = el.dataset.day; renderFlow(cycleRecords(activeCycle())); });
   }

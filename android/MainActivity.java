@@ -10,6 +10,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -30,6 +31,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private String pendingSaveName;
     private String pendingSaveData;
+    private PermissionRequest pendingAudioRequest;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -50,6 +52,8 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
+        // 页面只加载本地资产；允许本地资产页跨域 fetch 内置 STT（阿里云 NLS）与可选 AI HTTPS 接口（避免 WebView CORS 限制）
+        s.setAllowUniversalAccessFromFileURLs(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         // 跟随系统字体大小（限制在 85%–200%，避免极端值把布局撑坏）
         int fontZoom = Math.round(getResources().getConfiguration().fontScale * 100);
@@ -74,6 +78,34 @@ public class MainActivity extends Activity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(final PermissionRequest request) {
+                // 仅允许音频采集（外接 STT 录音）；页面必须先通过原生桥或此处触发系统 RECORD_AUDIO 授权
+                runOnUiThread(() -> {
+                    try {
+                        String[] resources = request.getResources();
+                        boolean wantsAudio = false;
+                        if (resources != null) {
+                            for (String r : resources) {
+                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) wantsAudio = true;
+                            }
+                        }
+                        if (!wantsAudio) { request.deny(); return; }
+                        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                        } else {
+                            if (pendingAudioRequest != null) {
+                                try { pendingAudioRequest.deny(); } catch (Exception ignored) { }
+                            }
+                            pendingAudioRequest = request;
+                            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 3003);
+                        }
+                    } catch (Exception e) {
+                        try { request.deny(); } catch (Exception ignored) { }
+                    }
+                });
+            }
+
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
@@ -197,6 +229,22 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public boolean hasRecordAudioPermission() {
+            return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void requestRecordAudioPermission() {
+            runOnUiThread(() -> {
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    notifySttPermission(true);
+                    return;
+                }
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 3003);
+            });
+        }
+
+        @JavascriptInterface
         public String saveFile(String name, String base64) {
             try {
                 if (name == null || name.trim().isEmpty()) return "保存失败：文件名无效";
@@ -248,9 +296,29 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void notifySttPermission(final boolean granted) {
+        runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript("window.__onSttPermission && window.__onSttPermission(" + (granted ? "true" : "false") + ")", null);
+            }
+        });
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == 3003) {
+            boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            if (pendingAudioRequest != null) {
+                try {
+                    if (granted) pendingAudioRequest.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    else pendingAudioRequest.deny();
+                } catch (Exception ignored) { }
+                pendingAudioRequest = null;
+            }
+            notifySttPermission(granted);
+            return;
+        }
         if (requestCode != 2002 || pendingSaveData == null) return;
         String name = pendingSaveName, data = pendingSaveData;
         pendingSaveName = null;
@@ -300,18 +368,45 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (webView != null) webView.onResume();
+        if (webView != null) {
+            // 恢复 WebView 计时器与页面动画；页面钩子在计时器恢复后再调用
+            webView.resumeTimers();
+            webView.onResume();
+            webView.evaluateJavascript("window.__appResume && window.__appResume()", null);
+        }
     }
 
     @Override
     protected void onPause() {
-        if (webView != null) webView.onPause();
+        if (webView != null) {
+            // 退到后台/切走时先通知页面暂停动画，再暂停 WebView 渲染与 JS 计时器
+            webView.evaluateJavascript("window.__appPause && window.__appPause()", null);
+            webView.onPause();
+            webView.pauseTimers();
+        }
         super.onPause();
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // 只清 WebView 内存缓存，不动 localStorage / IndexedDB / 用户数据
+        if (webView != null && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            webView.clearCache(false);
+        }
+    }
+
+    @Override
     protected void onDestroy() {
-        if (webView != null) webView.destroy();
+        if (pendingAudioRequest != null) {
+            try { pendingAudioRequest.deny(); } catch (Exception ignored) { }
+            pendingAudioRequest = null;
+        }
+        if (webView != null) {
+            if (root != null) root.removeView(webView);
+            webView.destroy();
+            webView = null;
+        }
         super.onDestroy();
     }
 }

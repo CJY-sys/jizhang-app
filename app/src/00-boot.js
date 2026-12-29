@@ -1,5 +1,7 @@
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
+  const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
+  const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
     { id: 'yellow', name: '暖黄', color: '#F7D95E' }, { id: 'mint', name: '薄荷绿', color: '#A8D8B9' },
     { id: 'blue', name: '雾霾蓝', color: '#A9C6E8' }, { id: 'pink', name: '樱粉', color: '#F5C6D6' },
@@ -17,11 +19,12 @@
 
   let state = load();
   normalizeState();
-  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quickType: 'expense', statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
+  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quick: { mode: 'cats', type: 'expense', categoryId: null }, statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
   function resetUiForDataChange() {
-    ui.cycleStart = null; ui.flowSearch = ''; ui.quickType = 'expense';
+    ui.cycleStart = null; ui.flowSearch = ''; ui.quick = { mode: 'cats', type: 'expense', categoryId: null };
     ui.statsRange = 'month'; ui.statsMetric = 'expense'; ui.statsCycleIdx = 0; ui.statsWeekOffset = 0; ui.statsYear = new Date().getFullYear();
     ui.pendingImages = []; ui.imageNoSave = false;
+    if (typeof resetSttForDataChange === 'function') resetSttForDataChange();
   }
 
   function defaultState() {
@@ -107,6 +110,8 @@
       apiKey: String(rawAi.apiKey ?? '').trim(),
       model: String(rawAi.model ?? '').trim()
     };
+    // STT 已改为内置配置（app/src/08a-stt-builtin.js），用户设置里不再保存任何 STT 接口/密钥；旧数据里的 stt 字段丢弃
+    delete s.stt;
     state.settings = s;
 
     // ---- 自建大类：ID 安全化、名称长度/重名、图标与颜色白名单 ----
@@ -179,7 +184,7 @@
       let id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
       if (recordIds.has(id)) id = uid();
       recordIds.add(id);
-      const note = typeof raw.note === 'string' ? raw.note : '';
+      const note = typeof raw.note === 'string' ? clipNote(raw.note) : '';
       const transfer = isTransfer(raw);
       let categoryId = null, ledgerId = null;
       if (type === 'expense' && !transfer) {

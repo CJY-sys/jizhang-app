@@ -1,6 +1,7 @@
   // ---------- 记一笔弹层 ----------
   function refreshAfterRecordChange() {
     renderLedger();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     if (ui.view === 'chat') renderChat();
     else if (ui.view === 'stats') renderStats();
     else if (ui.view === 'piggy') renderPiggy();
@@ -29,7 +30,7 @@
       <div class="form-row" id="m-incat-row"><label>收入分类</label><select id="m-incat">
         ${INCOME_CAT_NAMES.map(n => `<option value="${n}" ${(record?.incomeCat || '其他') === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="form-row"><label>日期</label><input id="m-date" type="date" value="${record?.date || todayStr()}"></div>
-      <div class="form-row"><label>备注</label><input id="m-note" type="text" placeholder="选填" value="${esc(record?.note || '')}"></div>
+      <div class="form-row"><label>备注</label><input id="m-note" type="text" maxlength="${MAX_NOTE_CHARS}" placeholder="选填" value="${esc(record?.note || '')}"></div>
       <div class="modal-btns">
         ${isEdit ? '<button class="btn-danger" id="m-del">删除</button>' : '<button class="btn-ghost" id="m-cancel">取消</button>'}
         ${isEdit ? '<button class="btn-ghost" id="m-dup">再记一笔</button>' : ''}
@@ -50,7 +51,7 @@
       const amount = roundMoney(raw);
       if (!Number.isFinite(raw) || !Number.isFinite(amount) || !(amount > 0)) { toast('请输入正确金额'); return; }
       const date = Parser.isValidDate($('#m-date').value) ? $('#m-date').value : todayStr();
-      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: $('#m-note').value.trim(), incomeCat: curType === 'income' ? $('#m-incat').value : null };
+      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: clipNote($('#m-note').value.trim()), incomeCat: curType === 'income' ? $('#m-incat').value : null };
       if (isEdit) {
         Object.assign(record, data, { ledgerId: curType === 'expense' ? ledgerOf(curCat)?.id || null : null });
         if (record.type === 'income') delete record.transfer;

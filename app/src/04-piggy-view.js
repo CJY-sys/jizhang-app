@@ -44,6 +44,15 @@
     // 等翻页动画结束再释放，避免滑动过程中画面突然空掉
     piggyReleaseTimer = setTimeout(releasePiggyFrames, 600);
   }
+  // 切后台/页面隐藏：不等 600ms 定时器（后台 JS 计时器可能被暂停），立即停 RAF 并释放全部帧位图
+  function pausePiggyForBackground() {
+    if (piggyTimer) { cancelAnimationFrame(piggyTimer); piggyTimer = null; }
+    if (piggyReleaseTimer) { clearTimeout(piggyReleaseTimer); piggyReleaseTimer = null; }
+    releasePiggyFrames();
+  }
+  function resumePiggyAfterBackground() {
+    if (ui.view === 'piggy' && document.getElementById('piggy-canvas')) startPiggyAnim();
+  }
   function startPiggyAnim() {
     const cv = document.getElementById('piggy-canvas');
     if (!cv) return;

@@ -30,7 +30,8 @@ const UI = {
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h13M12 5l7 7-7 7"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="3"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
   image: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M4 17l5-5 4 4 2-2 5 5"/></svg>',
-  paw: '<svg viewBox="0 0 64 64" fill="#E8B33D" opacity=".85"><ellipse cx="32" cy="40" rx="12" ry="10"/><ellipse cx="15" cy="26" rx="5.5" ry="7" transform="rotate(-18 15 26)"/><ellipse cx="27" cy="17" rx="5.5" ry="7.5"/><ellipse cx="40" cy="17" rx="5.5" ry="7.5"/><ellipse cx="51" cy="27" rx="5.5" ry="7" transform="rotate(18 51 27)"/></svg>'
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3M8.5 21h7"/></svg>',
+paw: '<svg viewBox="0 0 64 64" fill="#E8B33D" opacity=".85"><ellipse cx="32" cy="40" rx="12" ry="10"/><ellipse cx="15" cy="26" rx="5.5" ry="7" transform="rotate(-18 15 26)"/><ellipse cx="27" cy="17" rx="5.5" ry="7.5"/><ellipse cx="40" cy="17" rx="5.5" ry="7.5"/><ellipse cx="51" cy="27" rx="5.5" ry="7" transform="rotate(18 51 27)"/></svg>'
 };
 function iconSvg(id, size) {
   return `<span class="icon" style="width:${size || 44}px;height:${size || 44}px">${ICONS[id] || ICONS.more}</span>`;

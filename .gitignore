@@ -13,6 +13,7 @@ tools/*.zip
 # 打包/签名输出
 *.apk
 *.idsig
+dist/
 
 # 测试截图与临时文件
 tests/e2e/shots/

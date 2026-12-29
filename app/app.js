@@ -1,6 +1,8 @@
 (function () {
   // 主逻辑：状态、周期、聊天、账本、统计、设置、备份、AI 接口
   const LS_KEY = 'ledgerApp.v1';
+  const MAX_NOTE_CHARS = 500; // 备注长度上限：录入 / AI / 导入 / 规范化统一使用
+  const clipNote = (v) => { const s = String(v ?? ''); return s.length > MAX_NOTE_CHARS ? s.slice(0, MAX_NOTE_CHARS) : s; };
   const THEMES = [
     { id: 'yellow', name: '暖黄', color: '#F7D95E' }, { id: 'mint', name: '薄荷绿', color: '#A8D8B9' },
     { id: 'blue', name: '雾霾蓝', color: '#A9C6E8' }, { id: 'pink', name: '樱粉', color: '#F5C6D6' },
@@ -18,11 +20,12 @@
 
   let state = load();
   normalizeState();
-  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quickType: 'expense', statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
+  const ui = { view: 'chat', cycleStart: null, flowSearch: '', quick: { mode: 'cats', type: 'expense', categoryId: null }, statsRange: 'month', statsMetric: 'expense', statsCycleIdx: 0, statsWeekOffset: 0, statsYear: new Date().getFullYear(), pendingImages: [], imageNoSave: false };
   function resetUiForDataChange() {
-    ui.cycleStart = null; ui.flowSearch = ''; ui.quickType = 'expense';
+    ui.cycleStart = null; ui.flowSearch = ''; ui.quick = { mode: 'cats', type: 'expense', categoryId: null };
     ui.statsRange = 'month'; ui.statsMetric = 'expense'; ui.statsCycleIdx = 0; ui.statsWeekOffset = 0; ui.statsYear = new Date().getFullYear();
     ui.pendingImages = []; ui.imageNoSave = false;
+    if (typeof resetSttForDataChange === 'function') resetSttForDataChange();
   }
 
   function defaultState() {
@@ -108,6 +111,8 @@
       apiKey: String(rawAi.apiKey ?? '').trim(),
       model: String(rawAi.model ?? '').trim()
     };
+    // STT 已改为内置配置（app/src/08a-stt-builtin.js），用户设置里不再保存任何 STT 接口/密钥；旧数据里的 stt 字段丢弃
+    delete s.stt;
     state.settings = s;
 
     // ---- 自建大类：ID 安全化、名称长度/重名、图标与颜色白名单 ----
@@ -180,7 +185,7 @@
       let id = typeof raw.id === 'string' && raw.id ? raw.id : uid();
       if (recordIds.has(id)) id = uid();
       recordIds.add(id);
-      const note = typeof raw.note === 'string' ? raw.note : '';
+      const note = typeof raw.note === 'string' ? clipNote(raw.note) : '';
       const transfer = isTransfer(raw);
       let categoryId = null, ledgerId = null;
       if (type === 'expense' && !transfer) {
@@ -263,9 +268,9 @@
   // ---------- 图片存储：IndexedDB（localStorage 只存图片 id，避开 5MB 上限） ----------
   // 聊天图片的 dataURL 存 IndexedDB；消息里只保留 imageIds。旧版本直存 dataURL 的消息启动时自动迁移。
   const IMAGE_DB_NAME = 'ledgerAppMedia', IMAGE_STORE = 'images';
-  // 内存缓存有上限：按字符数估算约 24MB（JS 字符串按 2 字节/字符），超出按最近最少使用淘汰。
+  // 内存缓存有上限：按字符数估算约 8–16MB，超出按最近最少使用淘汰（原 12M 字符，调低以减少图片常驻内存）。
   // 只缓存当前可视区附近加载过的图片；离屏 DOM 会释放 src，避免历史图片全部驻留内存。
-  const IMAGE_CACHE_MAX_CHARS = 12 * 1024 * 1024;
+  const IMAGE_CACHE_MAX_CHARS = 8 * 1024 * 1024;
   const imageCache = new Map();   // id -> dataURL（Map 的插入顺序即 LRU 顺序）
   let imageCacheChars = 0;
   let imageDb = null;             // IndexedDB 句柄；不可用时为 null，自动降级为 dataURL 直存
@@ -669,6 +674,15 @@
     // 等翻页动画结束再释放，避免滑动过程中画面突然空掉
     piggyReleaseTimer = setTimeout(releasePiggyFrames, 600);
   }
+  // 切后台/页面隐藏：不等 600ms 定时器（后台 JS 计时器可能被暂停），立即停 RAF 并释放全部帧位图
+  function pausePiggyForBackground() {
+    if (piggyTimer) { cancelAnimationFrame(piggyTimer); piggyTimer = null; }
+    if (piggyReleaseTimer) { clearTimeout(piggyReleaseTimer); piggyReleaseTimer = null; }
+    releasePiggyFrames();
+  }
+  function resumePiggyAfterBackground() {
+    if (ui.view === 'piggy' && document.getElementById('piggy-canvas')) startPiggyAnim();
+  }
   function startPiggyAnim() {
     const cv = document.getElementById('piggy-canvas');
     if (!cv) return;
@@ -810,15 +824,52 @@
   function sum(records, type) { return roundMoney(records.filter(r => r.type === type).reduce((s, r) => s + (Number(r.amount) || 0), 0)); }
   function ledgerOf(catId) { return state.ledgers.find(l => l.categoryId === catId); }
 
-  // ---------- 视图切换（带平移动画） ----------
-  const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, stats: 3, settings: 4, budget: 5, cats: 6 };
+  // ---------- 视图切换（顶栏固定，仅下方内容区平移） ----------
+  const VIEW_ORDER = { chat: 0, ledger: 1, piggy: 2, settings: 3, stats: 4, budget: 5, cats: 6 };
+  const TAB_FOR_VIEW = { chat: 'chat', ledger: 'ledger', piggy: 'piggy', stats: 'ledger', budget: 'ledger', cats: 'ledger' };
+  const CYCLE_TABS = ['chat', 'ledger', 'piggy'];
   let animating = false;
-  function renderTabs() {
-    $$('.page-tab').forEach(s => {
-      const on = s.dataset.v === ui.view;
+  let lastCycleTab = 'chat';
+  function activeTabFor(view) { return TAB_FOR_VIEW[view] || null; }
+  // 顶栏三槽循环轮转：当前页居中，左=循环上一页，右=循环下一页
+  function cycleTabSlots(active) {
+    const idx = CYCLE_TABS.indexOf(active);
+    if (idx < 0) return null;
+    return { left: CYCLE_TABS[(idx + CYCLE_TABS.length - 1) % CYCLE_TABS.length], center: CYCLE_TABS[idx], right: CYCLE_TABS[(idx + 1) % CYCLE_TABS.length] };
+  }
+  // 紧凑三标签组（max-width 220px，靠左）：组内三槽 18% / 50% / 82%，当前页在中间槽高亮；不铺满整行、不挤齿轮
+  function cycleSlotPositions(width) {
+    const w = Math.max(0, Number(width) || 0);
+    return { left: Math.round(w * 0.18), center: Math.round(w * 0.5), right: Math.round(w * 0.82) };
+  }
+  function layoutCycleTabs() {
+    const nav = $('#top-tabs');
+    if (!nav) return;
+    const w = nav.clientWidth;
+    if (!w) return;
+    const xs = cycleSlotPositions(w);
+    $$('#top-tabs .page-tab').forEach(tab => {
+      const slot = tab.dataset.slot || 'center';
+      tab.style.setProperty('--tab-x', xs[slot] + 'px');
+    });
+  }
+  function renderTabs(previewView) {
+    const view = previewView || ui.view;
+    const active = activeTabFor(view);
+    if (active) lastCycleTab = active;
+    const base = active || lastCycleTab;
+    const slots = cycleTabSlots(base) || cycleTabSlots('chat');
+    const slotMap = { [slots.left]: 'left', [slots.center]: 'center', [slots.right]: 'right' };
+    $$('#top-tabs .page-tab').forEach(s => {
+      s.dataset.slot = slotMap[s.dataset.v] || 'center';
+      const on = s.dataset.v === active;
       s.classList.toggle('on', on);
       s.classList.toggle('hl', on);
+      if (on) s.setAttribute('aria-current', 'page'); else s.removeAttribute('aria-current');
     });
+    layoutCycleTabs();
+    const gear = $('#btn-open-settings');
+    if (gear) gear.classList.toggle('on', view === 'settings');
   }
   function renderView(view) {
     if (view !== 'piggy') stopPiggyAnim();
@@ -828,7 +879,10 @@
     if (view === 'settings') renderSettings();
     if (view === 'budget') renderBudget();
     if (view === 'cats') renderCats();
-    if (view === 'chat') scrollChat();
+    if (view === 'chat') {
+      scrollChat();
+      if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
+    }
   }
   function show(view, forceDir) {
     const from = $('.view.active'), to = $(`#view-${view}`);
@@ -891,11 +945,37 @@
       const bg = getComputedStyle(document.body).getPropertyValue('--bg').trim();
       try { Android.setStatusBar(bg, mode === 'light'); } catch (e) { }
     }
+    syncScheduledThemeTimer();
   }
+  // 只有“定时深色”且页面可见时才需要每 30 秒检查一次；切后台/隐藏时清掉定时器
+  let scheduledThemeTimer = null;
+  function stopScheduledThemeTimer() {
+    if (scheduledThemeTimer) { clearInterval(scheduledThemeTimer); scheduledThemeTimer = null; }
+  }
+  function syncScheduledThemeTimer() {
+    const need = state.settings.mode === 'scheduled' && !document.hidden;
+    if (need && !scheduledThemeTimer) {
+      scheduledThemeTimer = setInterval(() => { if (!document.hidden && state.settings.mode === 'scheduled') applyTheme(); }, 30000);
+    } else if (!need) {
+      stopScheduledThemeTimer();
+    }
+  }
+  // 页面隐藏/切后台：停掉定时主题检查与储蓄罐动画，立即释放帧位图
+  function onAppHidden() {
+    stopScheduledThemeTimer();
+    if (typeof pausePiggyForBackground === 'function') pausePiggyForBackground();
+  }
+  // 回到前台：恢复主题（按需重启定时器）与储蓄罐动画
+  function onAppVisible() {
+    applyTheme();
+    if (typeof resumePiggyAfterBackground === 'function') resumePiggyAfterBackground();
+  }
+  window.__appPause = onAppHidden;
+  window.__appResume = onAppVisible;
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
-  // 前台每 30 秒检查一次，跨过设定时间后无需重启即可自动切换
-  setInterval(() => { if (state.settings.mode === 'scheduled') applyTheme(); }, 30000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) applyTheme(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) onAppHidden(); else onAppVisible(); });
+  window.addEventListener('pagehide', onAppHidden);
+  window.addEventListener('pageshow', onAppVisible);
 
   // ---------- Toast ----------
   let toastTimer;
@@ -910,6 +990,8 @@
 
   // ---------- 聊天 ----------
   const MAX_MSG_CHARS = 12000; // 单条聊天消息上限，防止长 AI 回复把 localStorage 5MB 配额一次撑爆
+  const CHAT_IMAGE_MAX_SIDE = 800;   // 新保存聊天图片的最长边（原 960）：缩放后再存，显著减小 IndexedDB 占用
+  const CHAT_IMAGE_QUALITY = 0.72;   // WebP 优先，WebView/浏览器不支持编码 WebP 时回退 JPEG
   const legacyImageSrcs = new WeakMap();      // 旧格式 dataURL，避免写进 DOM 属性重复占内存
   const chatImageUnloadTimers = new WeakMap();
   let chatImageObserver = null;
@@ -1072,6 +1154,7 @@
     $('#chat-list').innerHTML = '';
     state.chat.forEach(appendMsg);
     scrollChat();
+    if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
   }
   function scrollChat() { const el = $('#chat-list'); requestAnimationFrame(() => el.scrollTop = el.scrollHeight); }
 
@@ -1091,6 +1174,7 @@
     const ids = addRecords([item]);
     replyRecords(ids);
     state.lastAction = { type: 'add', recordIds: ids }; save();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
   }
   // 全部大类选择弹层（分类多的时候，聊天里只放几个按钮）
   function openCategoryPicker(title, onPick) {
@@ -1149,7 +1233,7 @@
       let categoryId = null;
       if (type === 'expense' && !transfer) categoryId = CATEGORY_MAP[it.categoryId] && !CATEGORY_MAP[it.categoryId].system ? it.categoryId : UNCATEGORIZED.id;
       const ledger = type === 'expense' && !transfer && categoryId ? ledgerOf(categoryId) : null;
-      const note = String(it.note ?? '');
+      const note = clipNote(it.note);
       const date = Parser.isValidDate(it.date) ? it.date : todayStr();
       const incomeCat = type === 'income' ? (INCOME_CAT_NAMES.includes(it.incomeCat) ? it.incomeCat : matchIncomeCat(note)) : null;
       const r = { id: uid(), type, amount, categoryId, ledgerId: ledger?.id || null, note, date, createdAt: Date.now(), incomeCat };
@@ -1170,6 +1254,7 @@
       state.lastAction = null; save();
       settlePiggy();
       addMsg('bot', `已撤销 ${removed.length} 笔记录。`);
+      if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     } else addMsg('bot', '没有可撤销的记录了。');
   }
 
@@ -1197,6 +1282,16 @@
       box.appendChild(opt);
     }
   }
+  function chatImageTargetSize(w, h, maxSide) {
+    const max = maxSide || CHAT_IMAGE_MAX_SIDE;
+    const scale = Math.min(1, max / Math.max(w, h));
+    return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+  }
+  function encodeChatImage(canvas) {
+    const webp = canvas.toDataURL('image/webp', CHAT_IMAGE_QUALITY);
+    if (/^data:image\/webp;base64,/.test(webp)) return webp;
+    return canvas.toDataURL('image/jpeg', CHAT_IMAGE_QUALITY);
+  }
   function compressChatImage(file) {
     return new Promise((resolve, reject) => {
       if (!file.type.startsWith('image/')) { reject(new Error('type')); return; }
@@ -1206,14 +1301,14 @@
         const img = new Image();
         img.onerror = () => reject(new Error('image'));
         img.onload = () => {
-          const max = 960, scale = Math.min(1, max / Math.max(img.width, img.height));
+          const size = chatImageTargetSize(img.width, img.height);
           const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.width = size.width;
+          canvas.height = size.height;
           const ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFF'; ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', .74));
+          resolve(encodeChatImage(canvas));
         };
         img.src = reader.result;
       };
@@ -1245,6 +1340,18 @@
     const text = input.value.trim();
     const images = ui.pendingImages.slice();
     if (!text && !images.length) return;
+    const quickModeAtSend = !!(ui.quick && ui.quick.mode === 'amounts');
+    // 快捷预设金额模式：纯金额直接按当前选中分类/收入记账；非法金额提示并保留输入；完整聊天句仍走原解析
+    if (text && !images.length && quickModeAtSend && typeof quickLooksLikeAmountInput === 'function' && typeof quickParseCustomAmount === 'function') {
+      if (quickLooksLikeAmountInput(text)) {
+        const amt = quickParseCustomAmount(text);
+        if (!amt) { toast('请输入金额，如 15'); if (typeof syncSendBtn === 'function') syncSendBtn(); return; }
+        input.value = '';
+        if (typeof syncSendBtn === 'function') syncSendBtn();
+        quickRecordFromPreset(amt, null);
+        return;
+      }
+    }
     const ai = state.settings.ai;
     const aiOn = ai.enabled && ai.baseUrl && ai.apiKey && ai.model;
     // “识别后不保存”时图片没有去处：未开 AI 就不发送，提示用户
@@ -1260,6 +1367,11 @@
       savedImages = stored.fallbackImages.length ? stored.fallbackImages : null;
     }
     addMsg('user', text, null, null, savedImages, imageIds);
+    // 金额模式下改发完整聊天句：发送后复位快捷预设与默认 placeholder，避免残留选中态
+    if (text && quickModeAtSend && typeof quickInitialState === 'function') {
+      ui.quick = quickInitialState();
+      if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
+    }
     // 只发图片时，AI 开启则直接分析；未开启则仅保存到聊天记录
     if (!text && images.length) {
       if (aiOn) {
@@ -1352,6 +1464,7 @@
         }
         for (const it of pending) askCategory(it, rawText);
         if (!ok.length && !pending.length) addMsg('bot', '没识别到有效金额，试试“午饭 15”这样写。');
+        if (ok.length && typeof refreshQuickPresets === 'function') refreshQuickPresets();
         break;
       }
       case 'invalid': addMsg('bot', '没看懂这笔。可以写“午饭 15”“打车 18.5”，或发“帮助”看用法。'); break;
@@ -1370,6 +1483,79 @@
     const count = {};
     for (const r of state.records) if (r.type === 'expense' && CATEGORY_MAP[r.categoryId] && !CATEGORY_MAP[r.categoryId].system) count[r.categoryId] = (count[r.categoryId] || 0) + 1;
     return CATEGORIES.filter(c => !c.system).map(c => c.id).sort((a, b) => (count[b] || 0) - (count[a] || 0)).slice(0, n);
+  }
+
+  // ---------- 内置 STT 配置（阿里云智能语音交互 NLS 一句话识别 RESTful API /stream/v1/asr） ----------
+  // 用户无需在设置里填写任何 STT 接口/密钥。以下仅做轻量混淆（分段 XOR + Base64），只防 casual 浏览，
+  // 不是强加密；前端包可被拆包/逆向是已知取舍，切勿将明文凭证写入报告/日志/提示/提交信息。
+  // 维护方式：用 `node tools/stt-protect.js "<值>"` 生成分段数组替换下面 STT_BUILTIN_OBF 对应项；
+  // 已内置 NLS AccessKey ID/Secret/AppKey；识别接口使用支持免费试用的一句话识别（≤1 分钟、WAV 16k、X-NLS-Token 头）。
+  const STT_OBF_KEY = [0x5A, 0x9C, 0x33, 0xE1, 0x7B, 0x42, 0xD4, 0x18];
+  const STT_BUILTIN_OBF = {
+    akId: ["PfpL6Ak=","eLcTdYM=","N/5GvDw=","tItu7xU=","uYlWtQ=="],
+    akSecret: ["Pp1l9F8=","fvITQb4=","Jctvjy0=","y6lUySs=","+p185+g=","IKFdp/0="],
+    appKey: ["PcMz90k=","fbASe5o=","F99NiDU=","1g=="]
+  };
+  const STT_BUILTIN_META = {
+    provider: 'aliyun-nls',
+    region: 'cn-shanghai',
+    tokenEndpoint: 'https://nls-meta.cn-shanghai.aliyuncs.com/',
+    recognizerEndpoint: 'https://nls-gateway-cn-shanghai.aliyuncs.com/stream/v1/asr',
+    format: 'wav',
+    sampleRate: 16000
+  };
+  function sttObfMask(i) { return STT_OBF_KEY[i % STT_OBF_KEY.length] ^ ((i * 7 + 0x2B) & 0xFF); }
+  function sttEncodeBuiltin(value) {
+    const s = String(value == null ? '' : value);
+    const bytes = [];
+    for (let i = 0; i < s.length; i++) bytes.push((s.charCodeAt(i) & 0xFF) ^ sttObfMask(i));
+    const chunks = [];
+    for (let i = 0; i < bytes.length; i += 5) chunks.push(btoa(String.fromCharCode.apply(null, bytes.slice(i, i + 5))));
+    return chunks;
+  }
+  function sttDecodeBuiltin(chunks) {
+    const list = Array.isArray(chunks) ? chunks : [];
+    const bytes = [];
+    for (const c of list) {
+      let raw;
+      try { raw = atob(String(c || '')); } catch (e) { return ''; }
+      for (let i = 0; i < raw.length; i++) bytes.push(raw.charCodeAt(i));
+    }
+    let out = '';
+    for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i] ^ sttObfMask(i));
+    return out;
+  }
+  function sttBuiltinConfig() {
+    return {
+      provider: STT_BUILTIN_META.provider,
+      region: STT_BUILTIN_META.region,
+      tokenEndpoint: STT_BUILTIN_META.tokenEndpoint,
+      recognizerEndpoint: STT_BUILTIN_META.recognizerEndpoint,
+      format: STT_BUILTIN_META.format,
+      sampleRate: STT_BUILTIN_META.sampleRate,
+      accessKeyId: sttDecodeBuiltin(STT_BUILTIN_OBF.akId),
+      accessKeySecret: sttDecodeBuiltin(STT_BUILTIN_OBF.akSecret),
+      appKey: sttDecodeBuiltin(STT_BUILTIN_OBF.appKey)
+    };
+  }
+  function sttBuiltinMissing(cfg) {
+    const c = cfg && typeof cfg === 'object' ? cfg : sttBuiltinConfig();
+    const missing = [];
+    if (!String(c.accessKeyId || '').trim()) missing.push('accessKeyId');
+    if (!String(c.accessKeySecret || '').trim()) missing.push('accessKeySecret');
+    if (!String(c.appKey || '').trim()) missing.push('appKey');
+    if (!String(c.tokenEndpoint || '').trim()) missing.push('tokenEndpoint');
+    if (!String(c.recognizerEndpoint || '').trim()) missing.push('recognizerEndpoint');
+    return missing;
+  }
+  function sttBuiltinValidate(cfg) {
+    const c = cfg && typeof cfg === 'object' ? cfg : sttBuiltinConfig();
+    const missing = sttBuiltinMissing(c);
+    if (missing.length) return { ok: false, code: 'missing_' + missing[0], missing, message: '语音识别服务暂不可用，请稍后再试' };
+    if (!/^https:\/\//i.test(String(c.tokenEndpoint || '')) || !/^https:\/\//i.test(String(c.recognizerEndpoint || ''))) {
+      return { ok: false, code: 'bad_endpoint', missing, message: '语音识别服务暂不可用，请稍后再试' };
+    }
+    return { ok: true, code: 'ok', missing: [], message: 'ok' };
   }
 
   // ---------- 账本页 ----------
@@ -1449,14 +1635,6 @@
       $$('#subledger-list .subledger-card').forEach(el => el.onclick = () => openLedgerModal(null, el.dataset.ledger));
     }
 
-    // 记一笔快捷（支出/收入切换）
-    $$('#quick-type button').forEach(b => b.classList.toggle('sel', b.dataset.t === ui.quickType));
-    const qc = $('#quick-cats');
-    qc.innerHTML = ui.quickType === 'expense'
-      ? CATEGORIES.map(c => `<button class="quick-cat" data-cat="${esc(c.id)}">${catIconSvg(c, 46)}<span>${esc(c.name)}</span></button>`).join('')
-      : `<button class="quick-cat" data-cat="__income">${iconSvg('income', 46)}<span>收入</span></button>`;
-    $$('#quick-cats .quick-cat').forEach(b => b.onclick = () => openRecordModal(null, b.dataset.cat === '__income' ? 'income' : 'expense', b.dataset.cat === '__income' ? null : b.dataset.cat));
-
     renderFlow(recs);
   }
 
@@ -1480,14 +1658,248 @@
         ${items.map(r => `<div class="flow-item" data-id="${esc(r.id)}">${r.type === 'income' ? iconSvg('income', 42) : catIconSvg(r.categoryId, 42)}
           <div class="info"><div class="cat">${isTransfer(r) ? `储蓄罐转账 <span class="transfer-tag">转账</span>` : r.type === 'income' ? esc(r.incomeCat || '收入') : esc(catName(r.categoryId))}</div><div class="note">${esc(r.note) || r.date}</div></div>
           <div class="amt ${r.type === 'income' ? 'income' : ''}">${r.type === 'income' ? '+' : '-'}${money(r.amount)}</div></div>`).join('')}</div>`;
-    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回聊天页发一句“午饭 15”试试。'}</div>`;
+    }).join('') : `<div class="empty-hint">${q ? '没有匹配的流水。' : '这个周期还没有记录，回记账页点快捷分类或发一句“午饭 15”试试。'}</div>`;
     $$('#flow-list .flow-item').forEach(el => el.onclick = () => openRecordModal(state.records.find(r => r.id === el.dataset.id)));
     $$('#flow-list .flow-day-head .date').forEach(el => el.onclick = () => { ui.flowSearch = el.dataset.day; $('#flow-search').value = el.dataset.day; renderFlow(cycleRecords(activeCycle())); });
+  }
+
+  // ---------- 记账页快捷预设：收入固定最左 + 支出分类按使用频率排序 + 预设金额一键记账 ----------
+  const QUICK_AMOUNTS = [5, 10, 20, 30, 50, 100];
+  const QUICK_PINNED_ORDER = ['dining', 'social']; // 默认：餐饮第一、人情第二，其余按分类默认顺序
+  const QUICK_DEFAULT_PLACEHOLDER = '记一笔，如：午饭 15';
+  const QUICK_INCOME_PLACEHOLDERS = ['今天小金库又进了多少呢？', '这笔收入到账了多少？', '收入多少？填个数字吧'];
+  const QUICK_CAT_PLACEHOLDERS = [
+    name => `${name}这笔花了多少？`,
+    name => `自定义${name}的开销吧`,
+    name => `这次${name}花掉多少呢？`
+  ];
+  let quickResetTimer = null;
+  let quickPlaceholderSeq = 0;
+
+  function quickInitialState() { return { mode: 'cats', type: 'expense', categoryId: null }; }
+  function quickDefaultCategories(categories) {
+    const list = (categories || CATEGORIES).filter(c => c && !c.system);
+    const out = [];
+    for (const id of QUICK_PINNED_ORDER) { const c = list.find(x => x.id === id); if (c) out.push(c); }
+    for (const c of list) if (!out.includes(c)) out.push(c);
+    return out;
+  }
+  // 频率直接从 records 推导（不改 state schema，历史/导入数据天然兼容）：只统计普通支出，排除转账/收入/未分类
+  function quickPresetCategories(records, categories) {
+    const order = quickDefaultCategories(categories);
+    const counts = {};
+    for (const r of records || []) {
+      if (!r || r.type !== 'expense' || isTransfer(r) || !r.categoryId) continue;
+      counts[r.categoryId] = (counts[r.categoryId] || 0) + 1;
+    }
+    return order.map((c, idx) => ({ c, idx, count: counts[c.id] || 0 }))
+      .sort((a, b) => (b.count - a.count) || (a.idx - b.idx))
+      .map(x => x.c);
+  }
+  function quickPresetSelectCategory(st, categoryId, categories) {
+    const c = (categories || CATEGORIES).find(x => x.id === categoryId);
+    if (!c || c.system) return st;
+    return { mode: 'amounts', type: 'expense', categoryId: c.id };
+  }
+  function quickPresetSelectIncome(st) { return { mode: 'amounts', type: 'income', categoryId: null }; }
+  // 点击分类/收入：已选中的再次点击收回分类列表；未选中则进入对应金额模式（含收入↔分类互切）
+  function quickPresetClickCategory(st, categoryId, categories) {
+    if (st && st.mode === 'amounts' && st.type === 'expense' && st.categoryId === categoryId) return quickInitialState();
+    return quickPresetSelectCategory(st, categoryId, categories);
+  }
+  function quickPresetClickIncome(st) {
+    if (st && st.mode === 'amounts' && st.type === 'income') return quickInitialState();
+    return quickPresetSelectIncome(st);
+  }
+  // 生成传给 addRecords 的记录载荷；分类/金额非法返回 null，不绕过 addRecords/normalize/储蓄罐对账
+  function quickPresetRecord(st, amount, date) {
+    const raw = Number(amount);
+    const amt = roundMoney(raw);
+    if (!st || !Number.isFinite(raw) || !(amt > 0)) return null;
+    const day = Parser.isValidDate(date) ? date : todayStr();
+    if (st.type === 'income') return { type: 'income', amount: amt, incomeCat: '其他', date: day, note: '' };
+    const c = st.categoryId ? CATEGORY_MAP[st.categoryId] : null;
+    if (!c || c.system) return null;
+    return { type: 'expense', amount: amt, categoryId: c.id, date: day, note: '' };
+  }
+  // 动态输入框提示：默认/收回时用通用提示；金额模式按分类/收入给自然文案并轮换
+  function quickPlaceholder(st, variant) {
+    if (!st || st.mode !== 'amounts') return QUICK_DEFAULT_PLACEHOLDER;
+    const v = Math.abs(Math.floor(Number(variant) || 0));
+    if (st.type === 'income') return QUICK_INCOME_PLACEHOLDERS[v % QUICK_INCOME_PLACEHOLDERS.length];
+    const c = st.categoryId ? CATEGORY_MAP[st.categoryId] : null;
+    if (!c || c.system) return QUICK_DEFAULT_PLACEHOLDER;
+    return QUICK_CAT_PLACEHOLDERS[v % QUICK_CAT_PLACEHOLDERS.length](c.name);
+  }
+  function quickCatPlaceholderOffset(categoryId) {
+    let h = 0;
+    for (const ch of String(categoryId || '')) h = (h + ch.charCodeAt(0)) % 3;
+    return h;
+  }
+  function quickPlaceholderVariant(st) {
+    if (!st || st.mode !== 'amounts') return 0;
+    return quickPlaceholderSeq + (st.type === 'expense' ? quickCatPlaceholderOffset(st.categoryId) : 0);
+  }
+  function syncQuickPlaceholder() {
+    if (typeof document === 'undefined') return;
+    const input = document.getElementById('chat-input');
+    if (!input) return;
+    const st = ui.quick || quickInitialState();
+    input.placeholder = quickPlaceholder(st, quickPlaceholderVariant(st));
+  }
+  // 自定义金额：支持 15 / 18.5 / ¥20 / 20元 / 1,200 / .5；拒绝 0、负数、超过两位小数、非数字
+  function quickParseCustomAmount(text) {
+    let s = String(text ?? '').trim();
+    if (!s) return null;
+    s = s.replace(/^[¥￥]\s*/, '').replace(/\s*(?:元|块)\s*$/, '').trim();
+    if (!s || /^[+-]/.test(s)) return null;
+    if (/^\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?$/.test(s)) s = s.replace(/,/g, '');
+    else if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(s)) return null;
+    const n = roundMoney(parseFloat(s));
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  // 金额模式下判断输入是否属于“金额输入尝试”（含非法数字如 15.555/-5/¥），普通聊天句（如“水果 15”）不拦截
+  function quickLooksLikeAmountInput(text) {
+    const s = String(text ?? '').trim();
+    if (!s) return false;
+    return /^[¥￥]?\s*[+-]?[\d.,]+\s*(?:元|块)?$/.test(s) || /^[¥￥]\s*[+-]?[\d.,]*\s*(?:元|块)?$/.test(s);
+  }
+
+  // ---- UI 渲染与动画（收入固定块 + 右侧独立可滚动轨道；FLIP + 进出场 opacity/transform） ----
+  function quickPrefersReducedMotion() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
+  function quickHost() { return typeof document !== 'undefined' ? document.getElementById('quick-presets') : null; }
+  function refreshQuickPresets(animate) {
+    if (!quickHost()) return;
+    renderQuickPresets(animate !== false);
+  }
+  function quickCaptureRects(host) {
+    const map = new Map();
+    host.querySelectorAll('[data-qp-key]:not(.qp-ghost)').forEach(el => {
+      const r = el.getBoundingClientRect();
+      map.set(el.dataset.qpKey, { left: r.left, top: r.top, width: r.width, height: r.height, html: el.outerHTML });
+    });
+    return map;
+  }
+  function renderQuickPresets(animate) {
+    const host = quickHost();
+    if (!host) return;
+    const reduced = quickPrefersReducedMotion();
+    const doAnim = animate !== false && !reduced;
+    const prev = doAnim ? quickCaptureRects(host) : null;
+    const prevRailEl = host.querySelector('.qp-rail');
+    const prevRailScroll = prevRailEl ? prevRailEl.scrollLeft : 0;
+    if (!ui.quick) ui.quick = quickInitialState();
+    const st = ui.quick;
+    const cats = quickPresetCategories(state.records, CATEGORIES);
+    const keys = new Set(['income']);
+    const railParts = [];
+    const add = (key, html) => { keys.add(key); railParts.push(html); };
+    const incomeOn = st.mode === 'amounts' && st.type === 'income';
+    const incomeHtml = `<button type="button" class="qp-chip qp-income${incomeOn ? ' on' : ''}" data-qp-key="income" data-qp="income" aria-pressed="${incomeOn}">${iconSvg('income', 18)}<span>收入</span></button>`;
+    if (st.mode === 'cats') {
+      cats.forEach((c, i) => add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat" style="--qp-i:${i}" data-qp-key="cat:${esc(c.id)}" data-qp="cat" data-cat="${esc(c.id)}">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`));
+    } else {
+      if (st.type === 'expense') {
+        const c = catOf(st.categoryId);
+        add('cat:' + c.id, `<button type="button" class="qp-chip qp-cat on" data-qp-key="cat:${esc(c.id)}" data-qp="back" data-cat="${esc(c.id)}" title="返回分类列表" aria-label="${esc(c.name)}，点击返回分类列表">${catIconSvg(c, 20)}<span>${esc(c.name)}</span></button>`);
+        railParts.push('<span class="qp-sep qp-sep-soft" aria-hidden="true"></span>');
+      }
+      QUICK_AMOUNTS.forEach((amt, i) => add('amt:' + amt, `<button type="button" class="qp-chip qp-amt" style="--qp-i:${i}" data-qp-key="amt:${amt}" data-qp="amt" data-amt="${amt}" aria-label="记 ${amt} 元">¥${amt}</button>`));
+    }
+    host.innerHTML = incomeHtml + '<span class="qp-sep" aria-hidden="true"></span><div class="qp-rail" id="quick-rail">' + railParts.join('') + '</div>';
+    const railEl = host.querySelector('.qp-rail');
+    if (railEl) railEl.scrollLeft = 0;
+    host.querySelectorAll('[data-qp]').forEach(btn => {
+      btn.onclick = () => onQuickPresetClick(btn);
+      // 点预设不抢输入框焦点，已聚焦时键盘保持打开、不丢焦点（也不主动弹键盘）
+      btn.onmousedown = e => e.preventDefault();
+    });
+    if (doAnim) {
+      // 离场标签做短暂 ghost 淡出（限定在右侧轨道内，收入固定块不参与）
+      const ghosts = [];
+      prev.forEach((old, key) => { if (!keys.has(key)) ghosts.push(old); });
+      if (railEl && ghosts.length) {
+        const rRect = railEl.getBoundingClientRect();
+        const frag = document.createDocumentFragment();
+        ghosts.forEach(old => {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = old.html;
+          const el = wrap.firstElementChild;
+          if (!el) return;
+          el.classList.add('qp-ghost');
+          el.style.left = (old.left - rRect.left + prevRailScroll) + 'px';
+          el.style.top = (old.top - rRect.top) + 'px';
+          el.style.width = old.width + 'px';
+          el.style.height = old.height + 'px';
+          el.style.margin = '0';
+          frag.appendChild(el);
+        });
+        railEl.appendChild(frag);
+        requestAnimationFrame(() => { if (railEl.isConnected) railEl.querySelectorAll('.qp-ghost').forEach(el => el.classList.add('out')); });
+        setTimeout(() => { if (railEl.isConnected) railEl.querySelectorAll('.qp-ghost').forEach(el => el.remove()); }, 220);
+      }
+      host.querySelectorAll('[data-qp-key]:not(.qp-ghost)').forEach(el => {
+        const key = el.dataset.qpKey, old = prev.get(key);
+        if (old) {
+          const now = el.getBoundingClientRect();
+          const dx = old.left - now.left, dy = old.top - now.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            el.style.transition = 'none';
+            el.style.transform = `translate(${dx}px, ${dy}px)`;
+            el.getBoundingClientRect();
+            requestAnimationFrame(() => {
+              if (!el.isConnected) return;
+              el.style.transition = 'transform .26s cubic-bezier(.2,.7,.25,1)';
+              el.style.transform = '';
+              setTimeout(() => { if (el.isConnected) el.style.transition = ''; }, 290);
+            });
+          }
+        } else {
+          el.classList.add('qp-enter');
+          setTimeout(() => { if (el.isConnected) el.classList.remove('qp-enter'); }, 520);
+        }
+      });
+    }
+    syncQuickPlaceholder();
+  }
+  function onQuickPresetClick(btn) {
+    const kind = btn.dataset.qp;
+    const st = ui.quick || quickInitialState();
+    if (kind === 'cat') {
+      const next = quickPresetClickCategory(st, btn.dataset.cat, CATEGORIES);
+      if (next === st) return;
+      if (next.mode === 'amounts' && !(st.mode === 'amounts' && st.type === 'expense' && st.categoryId === next.categoryId)) quickPlaceholderSeq++;
+      ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
+    } else if (kind === 'income') {
+      const next = quickPresetClickIncome(st);
+      if (next === st) return;
+      if (next.mode === 'amounts' && !(st.mode === 'amounts' && st.type === 'income')) quickPlaceholderSeq++;
+      ui.quick = next; haptic(next.mode === 'cats' ? 12 : 18); renderQuickPresets(true);
+    } else if (kind === 'back') {
+      ui.quick = quickInitialState(); haptic(12); renderQuickPresets(true);
+    } else if (kind === 'amt') {
+      quickRecordFromPreset(Number(btn.dataset.amt), btn);
+    }
+  }
+  function quickRecordFromPreset(amount, btn) {
+    const st = ui.quick || quickInitialState();
+    const payload = quickPresetRecord(st, amount, todayStr());
+    if (!payload) { toast('先选一个分类'); return; }
+    const ids = addRecords([payload]);
+    if (!ids || !ids.length) { toast('金额无效'); return; }
+    state.lastAction = { type: 'add', recordIds: ids }; save();
+    haptic(25);
+    if (btn && btn.isConnected) btn.classList.add('qp-hit');
+    replyRecords(ids);
+    if (quickResetTimer) clearTimeout(quickResetTimer);
+    const reset = () => { quickResetTimer = null; ui.quick = quickInitialState(); renderQuickPresets(true); };
+    if (quickPrefersReducedMotion()) reset(); else quickResetTimer = setTimeout(reset, 180);
   }
 
   // ---------- 记一笔弹层 ----------
   function refreshAfterRecordChange() {
     renderLedger();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     if (ui.view === 'chat') renderChat();
     else if (ui.view === 'stats') renderStats();
     else if (ui.view === 'piggy') renderPiggy();
@@ -1516,7 +1928,7 @@
       <div class="form-row" id="m-incat-row"><label>收入分类</label><select id="m-incat">
         ${INCOME_CAT_NAMES.map(n => `<option value="${n}" ${(record?.incomeCat || '其他') === n ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
       <div class="form-row"><label>日期</label><input id="m-date" type="date" value="${record?.date || todayStr()}"></div>
-      <div class="form-row"><label>备注</label><input id="m-note" type="text" placeholder="选填" value="${esc(record?.note || '')}"></div>
+      <div class="form-row"><label>备注</label><input id="m-note" type="text" maxlength="${MAX_NOTE_CHARS}" placeholder="选填" value="${esc(record?.note || '')}"></div>
       <div class="modal-btns">
         ${isEdit ? '<button class="btn-danger" id="m-del">删除</button>' : '<button class="btn-ghost" id="m-cancel">取消</button>'}
         ${isEdit ? '<button class="btn-ghost" id="m-dup">再记一笔</button>' : ''}
@@ -1537,7 +1949,7 @@
       const amount = roundMoney(raw);
       if (!Number.isFinite(raw) || !Number.isFinite(amount) || !(amount > 0)) { toast('请输入正确金额'); return; }
       const date = Parser.isValidDate($('#m-date').value) ? $('#m-date').value : todayStr();
-      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: $('#m-note').value.trim(), incomeCat: curType === 'income' ? $('#m-incat').value : null };
+      const data = { type: curType, amount, categoryId: curType === 'income' ? null : curCat, date, note: clipNote($('#m-note').value.trim()), incomeCat: curType === 'income' ? $('#m-incat').value : null };
       if (isEdit) {
         Object.assign(record, data, { ledgerId: curType === 'expense' ? ledgerOf(curCat)?.id || null : null });
         if (record.type === 'income') delete record.transfer;
@@ -1624,6 +2036,560 @@
       save(); closeModal(); renderLedger(); toast('已删除子账本，流水保留并只扣总账');
     };
     else $('#l-cancel').onclick = closeModal;
+  }
+
+  // ---------- 内置阿里云 NLS 语音识别（一句话识别 RESTful API /stream/v1/asr，≤1 分钟，支持免费试用）+ 录音按钮 ----------
+  const STT_MAX_RECORD_MS = 60000;            // 单次最长录音 60 秒（到时自动停止并识别）
+  const STT_MAX_BYTES = 5 * 1024 * 1024;      // 录音安全上限 5MB
+  const STT_REQUEST_TIMEOUT_MS = 30000;       // 获取 token + 识别整体超时 30 秒
+  const STT_TARGET_SAMPLE_RATE = 16000;       // NLS 要求 8000/16000；这里统一单声道 16k 16bit WAV
+  let sttUiState = 'idle';                    // idle | requesting | recording | transcribing
+  let sttSessionId = 0;
+  let sttStream = null;
+  let sttAudioCtx = null;
+  let sttMediaSource = null;
+  let sttProcessor = null;
+  let sttGain = null;
+  let sttPcmChunks = [];
+  let sttPcmSamples = 0;
+  let sttCaptureRate = 48000;
+  let sttRecordStartedAt = 0;
+  let sttMaxTimer = null;
+  let sttTickTimer = null;
+  let sttAbortCtrl = null;
+  let sttReqSeq = 0;
+  let sttPermissionResolve = null;
+  let sttPermissionTimer = null;
+  let sttTokenCache = { token: '', expireAt: 0 };
+
+  // ---- 纯函数：阿里云 RPC 签名 / CreateToken / 一句话识别 /stream/v1/asr / WAV / 状态机 ----
+  function sttPercentEncode(s) {
+    return encodeURIComponent(String(s == null ? '' : s)).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '%20');
+  }
+  function sttUtf8Bytes(str) {
+    const s = String(str == null ? '' : str);
+    const out = [];
+    for (let i = 0; i < s.length; i++) {
+      let c = s.charCodeAt(i);
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | (c >> 6), 0x80 | (c & 0x3F));
+      else if (c < 0xD800 || c >= 0xE000) out.push(0xE0 | (c >> 12), 0x80 | ((c >> 6) & 0x3F), 0x80 | (c & 0x3F));
+      else {
+        i++;
+        const c2 = s.charCodeAt(i);
+        const cp = 0x10000 + ((c & 0x3FF) << 10) + (c2 & 0x3FF);
+        out.push(0xF0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3F), 0x80 | ((cp >> 6) & 0x3F), 0x80 | (cp & 0x3F));
+      }
+    }
+    return out;
+  }
+  function sttBase64Bytes(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i] & 255);
+    return btoa(bin);
+  }
+  function sttSha1Bytes(input) {
+    const msg = Array.from(input || []).map(b => b & 255);
+    const bitLen = msg.length * 8;
+    msg.push(0x80);
+    while ((msg.length % 64) !== 56) msg.push(0);
+    const hi = Math.floor(bitLen / 4294967296), lo = bitLen >>> 0;
+    msg.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    const rotl = (x, n) => ((x << n) | (x >>> (32 - n))) >>> 0;
+    let h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
+    const w = new Array(80);
+    for (let off = 0; off < msg.length; off += 64) {
+      for (let j = 0; j < 16; j++) w[j] = ((msg[off + j * 4] << 24) | (msg[off + j * 4 + 1] << 16) | (msg[off + j * 4 + 2] << 8) | msg[off + j * 4 + 3]) >>> 0;
+      for (let j = 16; j < 80; j++) w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+      let a = h0, b = h1, c = h2, d = h3, e = h4;
+      for (let j = 0; j < 80; j++) {
+        let f, k;
+        if (j < 20) { f = ((b & c) | (~b & d)) >>> 0; k = 0x5A827999; }
+        else if (j < 40) { f = (b ^ c ^ d) >>> 0; k = 0x6ED9EBA1; }
+        else if (j < 60) { f = ((b & c) | (b & d) | (c & d)) >>> 0; k = 0x8F1BBCDC; }
+        else { f = (b ^ c ^ d) >>> 0; k = 0xCA62C1D6; }
+        const temp = (rotl(a, 5) + f + e + k + w[j]) >>> 0;
+        e = d; d = c; c = rotl(b, 30); b = a; a = temp;
+      }
+      h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;
+    }
+    const out = [];
+    for (const h of [h0, h1, h2, h3, h4]) out.push((h >>> 24) & 255, (h >>> 16) & 255, (h >>> 8) & 255, h & 255);
+    return out;
+  }
+  function sttHmacSha1Base64(keyStr, msgStr) {
+    let key = sttUtf8Bytes(keyStr);
+    if (key.length > 64) key = sttSha1Bytes(key);
+    while (key.length < 64) key.push(0);
+    const oKey = key.map(b => b ^ 0x5c), iKey = key.map(b => b ^ 0x36);
+    const inner = sttSha1Bytes(iKey.concat(sttUtf8Bytes(msgStr)));
+    const outer = sttSha1Bytes(oKey.concat(inner));
+    return sttBase64Bytes(outer);
+  }
+  function sttCanonicalQuery(params) {
+    const p = params || {};
+    return Object.keys(p).sort().map(k => sttPercentEncode(k) + '=' + sttPercentEncode(p[k])).join('&');
+  }
+  // 阿里云 POP/RPC CreateToken（HMAC-SHA1）URL；secret/URL 不写日志、不进错误消息
+  function sttBuildTokenUrl(cfg, timestamp, nonce) {
+    const c = cfg || {};
+    const params = {
+      AccessKeyId: String(c.accessKeyId || ''),
+      Action: 'CreateToken',
+      Format: 'JSON',
+      RegionId: String(c.region || 'cn-shanghai'),
+      SignatureMethod: 'HMAC-SHA1',
+      SignatureNonce: String(nonce || ''),
+      SignatureVersion: '1.0',
+      Timestamp: String(timestamp || ''),
+      Version: '2019-02-28'
+    };
+    const canonical = sttCanonicalQuery(params);
+    const stringToSign = 'GET&%2F&' + sttPercentEncode(canonical);
+    const signature = sttHmacSha1Base64(String(c.accessKeySecret || '') + '&', stringToSign);
+    const base = String(c.tokenEndpoint || '');
+    return base + (base.includes('?') ? '&' : '?') + 'Signature=' + sttPercentEncode(signature) + '&' + canonical;
+  }
+  function sttParseTokenResponse(bodyText) {
+    let data;
+    try { data = JSON.parse(String(bodyText == null ? '' : bodyText)); } catch (e) { return { ok: false, code: 'bad_token', message: '语音识别服务暂不可用，请稍后再试' }; }
+    if (data && data.Token && typeof data.Token.Id === 'string' && data.Token.Id && Number.isFinite(Number(data.Token.ExpireTime))) {
+      return { ok: true, token: data.Token.Id, expireTime: Number(data.Token.ExpireTime) };
+    }
+    return { ok: false, code: data && data.Code ? String(data.Code) : 'bad_token', message: '语音识别服务暂不可用，请稍后再试' };
+  }
+  function sttTokenStillValid(cache, nowSec) {
+    return !!(cache && cache.token && Number.isFinite(Number(cache.expireAt)) && Number(cache.expireAt) > Number(nowSec) + 60);
+  }
+  function sttBuildRecognizerUrl(cfg, format, sampleRate) {
+    const c = cfg || {};
+    const base = String(c.recognizerEndpoint || '');
+    const q = [
+      'appkey=' + sttPercentEncode(c.appKey),
+      'format=' + sttPercentEncode(format || c.format || 'wav'),
+      'sample_rate=' + sttPercentEncode(sampleRate || c.sampleRate || 16000)
+    ].join('&');
+    return base + (base.includes('?') ? '&' : '?') + q;
+  }
+  function sttBuildRecognizerRequest(cfg, token, audioBytes, signal) {
+    return {
+      url: sttBuildRecognizerUrl(cfg, cfg && cfg.format, (cfg && cfg.sampleRate) || STT_TARGET_SAMPLE_RATE),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'X-NLS-Token': String(token || '') },
+      body: audioBytes,
+      signal: signal || undefined
+    };
+  }
+  function sttNlsStatusMessage(code) {
+    const c = String(code == null ? '' : code);
+    if (c === '20000000') return '';
+    if (c === '40000003') return '录音格式异常，请重试';
+    if (c === 'empty') return '没有识别到语音内容，请靠近麦克风再试一次';
+    if (c === 'bad_response') return '语音识别服务暂不可用，请稍后再试';
+    return '语音识别服务暂不可用，请稍后再试';
+  }
+  // 一句话识别 /stream/v1/asr 响应：status 20000000 成功，文本位于 result
+  function sttParseAsrResponse(bodyText) {
+    let data;
+    try { data = JSON.parse(String(bodyText == null ? '' : bodyText)); } catch (e) { return { ok: false, code: 'bad_response', message: sttNlsStatusMessage('bad_response') }; }
+    if (!data || typeof data !== 'object') return { ok: false, code: 'bad_response', message: sttNlsStatusMessage('bad_response') };
+    if (Number(data.status) !== 20000000) {
+      const code = data.status == null ? 'status_error' : String(data.status);
+      return { ok: false, code, message: sttNlsStatusMessage(code) };
+    }
+    const text = typeof data.result === 'string' ? data.result.trim() : '';
+    if (!text) return { ok: false, code: 'empty', message: '没有识别到语音内容，请靠近麦克风再试一次' };
+    return { ok: true, text };
+  }
+  function sttErrText(e) {
+    if (!e) return '语音识别服务暂不可用，请稍后再试';
+    if (e.sttTimeout || e.name === 'AbortError') return '语音识别超时，请检查网络后重试';
+    if (e.sttMessage) return String(e.sttMessage);
+    if (e.name === 'TypeError') return '网络连接失败，请检查网络后重试';
+    if (e.sttCode === 'empty') return '没有识别到语音内容，请靠近麦克风再试一次';
+    if (e.sttCode === '40000003') return '录音格式异常，请重试';
+    return '语音识别服务暂不可用，请稍后再试';
+  }
+  function sttMicErrorMessage(name) {
+    switch (String(name || '')) {
+      case 'NotAllowedError':
+      case 'PermissionDeniedError':
+        return '未授予麦克风权限，无法录音。请在系统设置里允许「记账」使用麦克风后重试';
+      case 'NotFoundError':
+      case 'DevicesNotFoundError':
+        return '没有检测到可用的麦克风（模拟器可能未配置音频输入）';
+      case 'NotReadableError':
+      case 'TrackStartError':
+        return '麦克风被其他应用占用或无法启动，请稍后重试';
+      case 'SecurityError':
+        return '当前环境不允许录音';
+      case 'AbortError':
+        return '录音已中断，请重试';
+      default:
+        return '无法访问麦克风，请检查系统权限和麦克风设备';
+    }
+  }
+  function sttCheckLimits(durationMs, bytes, maxMs, maxBytes) {
+    const limMs = Number(maxMs) > 0 ? Number(maxMs) : STT_MAX_RECORD_MS;
+    const limBytes = Number(maxBytes) > 0 ? Number(maxBytes) : STT_MAX_BYTES;
+    if (Number(bytes) > limBytes) return { ok: false, code: 'too_large', message: '录音文件过大，请缩短录音后重试' };
+    if (Number(durationMs) > limMs) return { ok: false, code: 'too_long', message: `录音最长 ${Math.round(limMs / 1000)} 秒，请缩短录音后重试` };
+    return { ok: true, code: 'ok', message: '' };
+  }
+  function sttCombineChunks(chunks) {
+    let total = 0;
+    for (const c of chunks || []) total += c && c.length ? c.length : 0;
+    const out = new Float32Array(total);
+    let off = 0;
+    for (const c of chunks || []) { if (c && c.length) { out.set(c, off); off += c.length; } }
+    return out;
+  }
+  function sttResampleLinear(input, srcRate, targetRate) {
+    const src = input || [];
+    const sr = Number(srcRate) > 0 ? Number(srcRate) : 48000;
+    const tr = Number(targetRate) > 0 ? Number(targetRate) : STT_TARGET_SAMPLE_RATE;
+    if (!src.length) return new Float32Array(0);
+    if (sr === tr) return new Float32Array(src);
+    const outLen = Math.max(1, Math.round(src.length * tr / sr));
+    const out = new Float32Array(outLen);
+    const ratio = sr / tr;
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * ratio;
+      const i0 = Math.min(src.length - 1, Math.floor(pos));
+      const i1 = Math.min(src.length - 1, i0 + 1);
+      const frac = pos - i0;
+      out[i] = (Number(src[i0]) || 0) * (1 - frac) + (Number(src[i1]) || 0) * frac;
+    }
+    return out;
+  }
+  // 单声道 16bit 16k PCM WAV（一句话识别 format=wav&sample_rate=16000，≤1 分钟）
+  function sttEncodeWav(samples, sampleRate) {
+    const sr = Number(sampleRate) > 0 ? Math.round(Number(sampleRate)) : STT_TARGET_SAMPLE_RATE;
+    const len = samples ? samples.length : 0;
+    const dataLen = len * 2;
+    const buf = new ArrayBuffer(44 + dataLen);
+    const dv = new DataView(buf);
+    const writeStr = (off, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i)); };
+    writeStr(0, 'RIFF'); dv.setUint32(4, 36 + dataLen, true); writeStr(8, 'WAVE'); writeStr(12, 'fmt ');
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    writeStr(36, 'data'); dv.setUint32(40, dataLen, true);
+    for (let i = 0; i < len; i++) {
+      let s = Number(samples[i]) || 0;
+      s = Math.max(-1, Math.min(1, s));
+      dv.setInt16(44 + i * 2, Math.round(s < 0 ? s * 32768 : s * 32767), true);
+    }
+    return new Uint8Array(buf);
+  }
+  function sttBuildPcmWav(chunks, srcRate) {
+    const all = sttCombineChunks(chunks);
+    const resampled = sttResampleLinear(all, srcRate, STT_TARGET_SAMPLE_RATE);
+    const wav = sttEncodeWav(resampled, STT_TARGET_SAMPLE_RATE);
+    return { wav, samples: resampled.length };
+  }
+  // 状态机：idle --start--> requesting --media_ready--> recording --stop--> transcribing --result/error/cancel--> idle
+  function sttTransition(cur, event) {
+    switch (cur) {
+      case 'idle':
+        return event === 'start' ? 'requesting' : 'idle';
+      case 'requesting':
+        if (event === 'media_ready') return 'recording';
+        if (event === 'permission_denied' || event === 'media_error' || event === 'error' || event === 'cancel' || event === 'background') return 'idle';
+        return 'requesting';
+      case 'recording':
+        if (event === 'stop') return 'transcribing';
+        if (event === 'error' || event === 'cancel' || event === 'background') return 'idle';
+        return 'recording';
+      case 'transcribing':
+        if (event === 'result' || event === 'error' || event === 'timeout' || event === 'cancel' || event === 'background') return 'idle';
+        return 'transcribing';
+      default:
+        return 'idle';
+    }
+  }
+  function sttNextAction(cur) {
+    if (cur === 'idle') return 'start';
+    if (cur === 'recording') return 'stop';
+    if (cur === 'transcribing') return 'cancel';
+    return 'none';
+  }
+
+  // ---- UI 状态与录音/识别实现 ----
+  function sttBtnEl() { return typeof document !== 'undefined' && document ? document.getElementById('btn-stt') : null; }
+  function sttStatusEl() { return typeof document !== 'undefined' && document ? document.getElementById('stt-status') : null; }
+  function sttUpdateUi() {
+    const btn = sttBtnEl(), status = sttStatusEl();
+    if (btn) {
+      btn.classList.toggle('recording', sttUiState === 'recording');
+      btn.classList.toggle('busy', sttUiState === 'transcribing');
+      btn.classList.toggle('requesting', sttUiState === 'requesting');
+      btn.disabled = sttUiState === 'requesting';
+      const label = sttUiState === 'recording' ? '停止录音并识别' : sttUiState === 'transcribing' ? '取消识别' : sttUiState === 'requesting' ? '正在准备麦克风' : '语音输入';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
+    if (status) {
+      if (sttUiState === 'idle') { status.classList.remove('show'); status.textContent = ''; }
+      else if (sttUiState === 'requesting') { status.textContent = '正在准备麦克风…'; status.classList.add('show'); }
+      else if (sttUiState === 'recording') {
+        const sec = Math.max(0, Math.floor((Date.now() - sttRecordStartedAt) / 1000));
+        status.textContent = `正在录音 ${sec} 秒 · 再点麦克风停止`;
+        status.classList.add('show');
+      } else if (sttUiState === 'transcribing') { status.textContent = '识别中… · 点麦克风取消'; status.classList.add('show'); }
+    }
+  }
+  function sttSetState(next) { sttUiState = next; sttUpdateUi(); }
+  function sttClearTimers() {
+    if (sttMaxTimer) { clearTimeout(sttMaxTimer); sttMaxTimer = null; }
+    if (sttTickTimer) { clearInterval(sttTickTimer); sttTickTimer = null; }
+  }
+  function sttReleaseStream() {
+    if (sttStream) {
+      try { sttStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } }); } catch (e) { }
+      sttStream = null;
+    }
+  }
+  function sttReleaseAudio() {
+    if (sttProcessor) { try { sttProcessor.onaudioprocess = null; sttProcessor.disconnect(); } catch (e) { } sttProcessor = null; }
+    if (sttMediaSource) { try { sttMediaSource.disconnect(); } catch (e) { } sttMediaSource = null; }
+    if (sttGain) { try { sttGain.disconnect(); } catch (e) { } sttGain = null; }
+    if (sttAudioCtx) {
+      const c = sttAudioCtx; sttAudioCtx = null;
+      try { if (c.state !== 'closed' && typeof c.close === 'function') { const p = c.close(); if (p && p.catch) p.catch(() => { }); } } catch (e) { }
+    }
+    sttReleaseStream();
+  }
+  function sttAcceptPermission(granted) {
+    if (sttPermissionTimer) { clearTimeout(sttPermissionTimer); sttPermissionTimer = null; }
+    const r = sttPermissionResolve;
+    sttPermissionResolve = null;
+    if (r) { try { r(!!granted); } catch (e) { } }
+  }
+  function sttRequestPermission() {
+    if (!(typeof window !== 'undefined' && window.Android && typeof window.Android.requestRecordAudioPermission === 'function')) return Promise.resolve(true);
+    try { if (typeof window.Android.hasRecordAudioPermission === 'function' && window.Android.hasRecordAudioPermission()) return Promise.resolve(true); } catch (e) { }
+    return new Promise(resolve => {
+      sttPermissionResolve = resolve;
+      if (sttPermissionTimer) clearTimeout(sttPermissionTimer);
+      sttPermissionTimer = setTimeout(() => sttAcceptPermission(false), 90000);
+      try { window.Android.requestRecordAudioPermission(); } catch (e) { sttAcceptPermission(false); }
+    });
+  }
+  function sttResetIdle() {
+    sttSessionId++;
+    sttReqSeq++;
+    if (sttAbortCtrl) { const c = sttAbortCtrl; sttAbortCtrl = null; try { c.abort(); } catch (e) { } }
+    sttClearTimers();
+    if (sttPermissionTimer) { clearTimeout(sttPermissionTimer); sttPermissionTimer = null; }
+    const pr = sttPermissionResolve; sttPermissionResolve = null;
+    if (pr) { try { pr(false); } catch (e) { } }
+    sttPcmChunks = []; sttPcmSamples = 0;
+    sttReleaseAudio();
+    sttSetState('idle');
+  }
+  function resetSttForDataChange() { if (sttUiState !== 'idle') sttResetIdle(); }
+  function sttOnHidden(fromVisibility) {
+    if (sttUiState === 'idle') return;
+    // 系统权限弹窗会使 Activity onPause；此时权限 Promise 还挂着，先等回调，随后按 document.hidden 决定是否继续
+    if (sttUiState === 'requesting' && sttPermissionResolve) return;
+    sttResetIdle();
+  }
+
+  async function sttFetchToken(cfg, signal) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (sttTokenStillValid(sttTokenCache, nowSec)) return sttTokenCache.token;
+    const ts = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    let nonce = '';
+    try { if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') nonce = crypto.randomUUID(); } catch (e) { }
+    if (!nonce) nonce = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+    const url = sttBuildTokenUrl(cfg, ts, nonce);
+    let resp;
+    try { resp = await fetch(url, { method: 'GET', signal: signal || undefined }); }
+    catch (e) {
+      const err = new Error('token network');
+      err.sttPhase = 'token';
+      err.name = e && e.name ? e.name : 'Error';
+      throw err;
+    }
+    let bodyText = '';
+    try { bodyText = await resp.text(); } catch (e) { bodyText = ''; }
+    if (!resp.ok) {
+      let code = '';
+      try { const d = JSON.parse(bodyText); if (d && d.Code) code = String(d.Code); } catch (e) { }
+      const err = new Error('token http ' + resp.status);
+      err.httpStatus = resp.status;
+      err.sttPhase = 'token';
+      err.sttCode = code;
+      throw err;
+    }
+    const parsed = sttParseTokenResponse(bodyText);
+    if (!parsed.ok) {
+      const err = new Error('token parse');
+      err.sttPhase = 'token';
+      err.sttCode = parsed.code;
+      throw err;
+    }
+    sttTokenCache = { token: parsed.token, expireAt: parsed.expireTime };
+    return parsed.token;
+  }
+
+  async function startSttRecording() {
+    if (sttUiState !== 'idle') return;
+    const cfg = sttBuiltinConfig();
+    const check = sttBuiltinValidate(cfg);
+    if (!check.ok) { toast('语音识别服务暂不可用，请稍后再试'); return; }
+    const AC = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function' || !AC || typeof AC.prototype.createScriptProcessor !== 'function') {
+      toast('当前环境不支持录音，请确认系统 WebView 已更新');
+      return;
+    }
+    const session = ++sttSessionId;
+    sttSetState('requesting');
+    let granted = false;
+    try { granted = await sttRequestPermission(); } catch (e) { granted = false; }
+    if (session !== sttSessionId || sttUiState !== 'requesting') return;
+    if (!granted) { sttSetState('idle'); toast(sttMicErrorMessage('NotAllowedError')); return; }
+    if (typeof document !== 'undefined' && document.hidden) { sttSetState('idle'); return; }
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    } catch (e) {
+      if (session !== sttSessionId || sttUiState !== 'requesting') return;
+      sttSetState('idle');
+      toast(sttMicErrorMessage(e && e.name));
+      return;
+    }
+    if (session !== sttSessionId || sttUiState !== 'requesting') { try { stream.getTracks().forEach(t => t.stop()); } catch (e) { } return; }
+    let ctx = null, source = null, processor = null, gain = null;
+    try {
+      ctx = new AC();
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') { try { const rp = ctx.resume(); if (rp && rp.catch) rp.catch(() => { }); } catch (e) { } }
+      source = ctx.createMediaStreamSource(stream);
+      processor = ctx.createScriptProcessor(4096, 1, 1);
+      gain = ctx.createGain();
+      gain.gain.value = 0;
+      sttPcmChunks = []; sttPcmSamples = 0;
+      sttCaptureRate = Number(ctx.sampleRate) || 48000;
+      processor.onaudioprocess = (ev) => {
+        if (sttUiState !== 'recording') return;
+        const inp = ev && ev.inputBuffer ? ev.inputBuffer.getChannelData(0) : null;
+        if (inp && inp.length) {
+          sttPcmChunks.push(new Float32Array(inp));
+          sttPcmSamples += inp.length;
+        }
+      };
+      source.connect(processor);
+      processor.connect(gain);
+      gain.connect(ctx.destination);
+    } catch (e) {
+      try { stream.getTracks().forEach(t => t.stop()); } catch (e2) { }
+      if (processor) { try { processor.disconnect(); } catch (e3) { } }
+      if (source) { try { source.disconnect(); } catch (e4) { } }
+      if (gain) { try { gain.disconnect(); } catch (e5) { } }
+      if (ctx) { try { if (typeof ctx.close === 'function') ctx.close(); } catch (e6) { } }
+      sttSetState('idle');
+      toast('无法启动录音，请检查麦克风后重试');
+      return;
+    }
+    sttStream = stream; sttAudioCtx = ctx; sttMediaSource = source; sttProcessor = processor; sttGain = gain;
+    sttRecordStartedAt = Date.now();
+    sttSetState('recording');
+    sttClearTimers();
+    sttMaxTimer = setTimeout(() => { if (sttUiState === 'recording') stopSttRecording(true); }, STT_MAX_RECORD_MS);
+    sttTickTimer = setInterval(() => { if (sttUiState === 'recording') sttUpdateUi(); }, 1000);
+  }
+  function stopSttRecording(auto) {
+    if (sttUiState !== 'recording') return;
+    if (auto) toast('已到最长录音时长，自动停止并识别…');
+    sttClearTimers();
+    sttSetState('transcribing');
+    const durationMs = Math.max(0, Date.now() - sttRecordStartedAt);
+    const chunks = sttPcmChunks.slice();
+    const sampleCount = sttPcmSamples;
+    const rate = sttCaptureRate;
+    sttPcmChunks = []; sttPcmSamples = 0;
+    sttReleaseAudio();
+    if (!chunks.length || !sampleCount) { sttSetState('idle'); toast('没有录到声音，请检查麦克风后重试'); return; }
+    let built;
+    try { built = sttBuildPcmWav(chunks, rate); } catch (e) { sttSetState('idle'); toast('录音数据异常，请重试'); return; }
+    const lim = sttCheckLimits(durationMs, built.wav.length, STT_MAX_RECORD_MS + 1500, STT_MAX_BYTES);
+    if (!lim.ok) { sttSetState('idle'); toast(lim.message); return; }
+    transcribeStt(built.wav);
+  }
+  async function transcribeStt(wav) {
+    const cfg = sttBuiltinConfig();
+    const check = sttBuiltinValidate(cfg);
+    if (!check.ok) { sttSetState('idle'); toast('语音识别服务暂不可用，请稍后再试'); return; }
+    if (sttAbortCtrl) { const old = sttAbortCtrl; sttAbortCtrl = null; try { old.abort(); } catch (e) { } }
+    const reqSeq = ++sttReqSeq;
+    const ctrl = new AbortController();
+    sttAbortCtrl = ctrl;
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) { } }, STT_REQUEST_TIMEOUT_MS);
+    sttSetState('transcribing');
+    try {
+      const token = await sttFetchToken(cfg, ctrl.signal);
+      if (reqSeq !== sttReqSeq || sttUiState !== 'transcribing') return;
+      const req = sttBuildRecognizerRequest(cfg, token, wav, ctrl.signal);
+      const resp = await fetch(req.url, { method: req.method, headers: req.headers, body: req.body, signal: req.signal });
+      const bodyText = await resp.text();
+      if (reqSeq !== sttReqSeq || sttUiState !== 'transcribing') return;
+      if (!resp.ok) {
+        const err = new Error('http ' + resp.status);
+        err.httpStatus = resp.status;
+        err.sttPhase = 'recognizer';
+        throw err;
+      }
+      const parsed = sttParseAsrResponse(bodyText);
+      if (!parsed.ok) {
+        const err = new Error(parsed.code);
+        err.sttCode = parsed.code;
+        err.sttMessage = parsed.message;
+        err.sttPhase = 'recognizer';
+        throw err;
+      }
+      const input = typeof document !== 'undefined' && document ? document.getElementById('chat-input') : null;
+      if (input) {
+        const prev = String(input.value || '').trimEnd();
+        input.value = prev ? (prev + ' ' + parsed.text) : parsed.text;
+        if (typeof syncSendBtn === 'function') syncSendBtn();
+      }
+      sttSetState('idle');
+      toast('语音已转成文字，请确认后发送');
+    } catch (e) {
+      if (reqSeq !== sttReqSeq || sttUiState !== 'transcribing') return;
+      sttSetState('idle');
+      if (timedOut) { const err = new Error('timeout'); err.name = 'AbortError'; toast(sttErrText(err)); }
+      else toast(e && e.sttMessage ? e.sttMessage : sttErrText(e));
+    } finally {
+      clearTimeout(timer);
+      if (sttAbortCtrl === ctrl) sttAbortCtrl = null;
+    }
+  }
+  function onSttClick() {
+    if (sttUiState === 'idle') { startSttRecording(); return; }
+    if (sttUiState === 'recording') { stopSttRecording(false); return; }
+    if (sttUiState === 'transcribing') { sttResetIdle(); toast('已取消识别'); return; }
+  }
+
+  // ---- 绑定按钮/事件：点开始才采集；页面隐藏/切后台/离开自动停止并释放麦克风 ----
+  if (typeof window !== 'undefined') {
+    window.__onSttPermission = function (granted) { sttAcceptPermission(granted); };
+    const prevAppPause = window.__appPause;
+    window.__appPause = function () {
+      sttOnHidden(false);
+      if (typeof prevAppPause === 'function') { try { return prevAppPause(); } catch (e) { } }
+    };
+    if (typeof window.addEventListener === 'function') window.addEventListener('pagehide', () => sttOnHidden(true));
+  }
+  if (typeof document !== 'undefined' && document) {
+    const sttBtn = document.getElementById('btn-stt');
+    if (sttBtn) {
+      sttBtn.innerHTML = uiIcon('mic', 21);
+      sttBtn.onclick = onSttClick;
+    }
+    if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', () => { if (document.hidden) sttOnHidden(true); });
+    sttUpdateUi();
   }
 
   // ---------- 统计 ----------
@@ -1975,7 +2941,7 @@
         <div class="set-row"><span class="desc">兼容 OpenAI /v1/chat/completions；Key 只存本机，AI 总结时会发送账目摘要与近期流水</span><button class="mini-btn" id="s-ai-test">测试连接</button></div>
       </div>
       <div class="set-group"><h3>数据</h3>
-        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 API Key）</span><button class="mini-btn" id="s-export">导出</button></div>
+        <div class="set-row"><span>导出备份（JSON，含全部设置，不含 AI / 语音服务密钥）</span><button class="mini-btn" id="s-export">导出</button></div>
         <div class="set-row"><span>导入备份</span><button class="mini-btn" id="s-import">导入</button></div>
         <div class="set-row"><span>导出流水 CSV</span><button class="mini-btn" id="s-csv">导出</button></div>
         <div class="set-row"><span class="danger-text">清空全部数据</span><button class="mini-btn danger-text" id="s-clear">清空</button></div>
@@ -2300,30 +3266,59 @@
   // ---------- 备份 ----------
   // bom：仅 CSV 需要（Excel 识别中文）；JSON 不能带 BOM，否则导入解析失败
   function downloadFile(name, content, mime, bom) {
+    const data = (bom ? '\ufeff' : '') + content;
     if (window.Android && Android.saveFile) {
-      const b64 = btoa(unescape(encodeURIComponent(content)));
+      const b64 = btoa(unescape(encodeURIComponent(data)));
       try { toast(Android.saveFile(name, b64)); return; } catch (e) { }
     }
-    const blob = new Blob([(bom ? '\ufeff' : '') + content], { type: mime || 'application/octet-stream' });
+    const blob = new Blob([data], { type: mime || 'application/octet-stream' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob); a.download = name; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     toast('已导出');
   }
+  // 备份用设置副本：AI Key 不随备份落盘/外发；旧数据若残留 stt 字段也整体剔除（STT 已内置，不进设置/备份）
+  function backupSafeSettings(settings) {
+    const s = settings && typeof settings === 'object' ? settings : {};
+    const ai = Object.assign({}, s.ai && typeof s.ai === 'object' && !Array.isArray(s.ai) ? s.ai : {}, { apiKey: '' });
+    const out = Object.assign({}, s, { ai });
+    delete out.stt;
+    return out;
+  }
   // 导出含聊天图片（存在 IndexedDB 里），导入时原样写回
   async function exportJson() {
     const media = await exportChatImages();
     // API Key 不随备份落盘/外发；导入时若备份里没有 Key，会保留本机已有的 Key
-    const safeSettings = Object.assign({}, state.settings, { ai: Object.assign({}, state.settings.ai, { apiKey: '' }) });
+    const safeSettings = backupSafeSettings(state.settings);
     downloadFile(`记账备份_${todayStr()}.json`, JSON.stringify(Object.assign({}, state, { settings: safeSettings, media }), null, 2));
   }
-  function exportCsv() {
-    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].join(',')];
-    for (const r of [...state.records].sort((a, b) => a.date.localeCompare(b.date))) {
-      const l = state.ledgers.find(x => x.id === r.ledgerId);
-      rows.push([r.date, r.type === 'income' ? '收入' : '支出', r.type === 'income' ? (r.incomeCat || '其他') : catName(r.categoryId), l ? catName(l.categoryId) : '', (r.type === 'income' ? '' : '-') + money(r.amount), `"${(r.note || '').replace(/"/g, '""')}"`].join(','));
+  // CSV 文本单元格：统一加引号并转义引号；用户可写内容以 = + - @ 或制表/换行开头时前置单引号，防 Excel 公式注入
+  function csvText(v) {
+    let s = String(v ?? '');
+    if (/^[=+\-@\t\r\n]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  // 金额由程序生成（负数支出以 - 开头），保持纯数值，不做公式前缀
+  function csvNumber(v) { return '"' + String(v ?? '').replace(/"/g, '""') + '"'; }
+  function buildCsv(records, ledgers, nameOf) {
+    const rows = [['日期', '类型', '大类', '子账本', '金额', '备注'].map(csvText).join(',')];
+    const sorted = [...records].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    for (const r of sorted) {
+      const l = ledgers.find(x => x.id === r.ledgerId);
+      const amount = (r.type === 'income' ? '' : '-') + money(r.amount);
+      rows.push([
+        csvText(r.date),
+        csvText(r.type === 'income' ? '收入' : '支出'),
+        csvText(r.type === 'income' ? (r.incomeCat || '其他') : nameOf(r.categoryId)),
+        csvText(l ? nameOf(l.categoryId) : ''),
+        csvNumber(amount),
+        csvText(r.note || '')
+      ].join(','));
     }
-    downloadFile(`记账流水_${todayStr()}.csv`, rows.join('\n'), 'text/csv', true);
+    return rows.join('\r\n');
+  }
+  function exportCsv() {
+    downloadFile(`记账流水_${todayStr()}.csv`, buildCsv(state.records, state.ledgers, catName), 'text/csv', true);
   }
   function importJson() {
     const inp = document.createElement('input');
@@ -2421,7 +3416,7 @@
         amount: Math.round(Number(i.amount) * 100) / 100,
         // 类别非法时回退本地匹配（含用户学习词），日期非法时用本地日期解析
         categoryId: i.type === 'income' ? null : (CATEGORIES.find(c => c.name === i.category)?.id || Parser.matchCategory((i.note || '') + ' ' + text, state.learned, state.catKeywords).catId || null),
-        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: String(i.note ?? '')
+        candidates: [], date: Parser.isValidDate(i.date) ? i.date : Parser.parseDate(text), note: clipNote(i.note)
       }));
       if (!items.length) throw new Error('empty');
       return { kind: 'records', items };
@@ -2631,13 +3626,14 @@
   const MAIN_VIEWS = ['chat', 'ledger', 'piggy'];
   let touchX = 0, touchY = 0, touchStartTime = 0, touching = false;
   let dragging = false, dragFrom = null, dragTo = null, dragTarget = '', dragDir = 0, dragDx = 0;
+  let dragPreviewTarget = '';
   let suppressClick = false;
 
+  // 循环：记账 → 账本 → 储蓄罐 → 记账（右滑反向；设置由顶栏齿轮打开，不参与滑动循环）
   function dragDestination(view, dx) {
-    if (view === 'chat') return dx < 0 ? 'ledger' : 'piggy';
-    if (view === 'ledger') return dx < 0 ? 'piggy' : 'chat';
-    if (view === 'piggy') return dx < 0 ? 'chat' : 'ledger';
-    return null;
+    const i = MAIN_VIEWS.indexOf(view);
+    if (i < 0) return null;
+    return MAIN_VIEWS[(i + (dx < 0 ? 1 : -1) + MAIN_VIEWS.length) % MAIN_VIEWS.length];
   }
   function prepareDrag(dx) {
     dragTarget = dragDestination(ui.view, dx);
@@ -2657,6 +3653,11 @@
     return true;
   }
   function pageWidth(el) { return el?.clientWidth || window.innerWidth || 360; }
+  function updateDragPreview(target) {
+    if (dragPreviewTarget === target) return;
+    dragPreviewTarget = target;
+    renderTabs(target);
+  }
   function moveDrag(dx) {
     const w = pageWidth(dragFrom);
     const sensitivity = (220 - (state.settings.swipeThreshold || 80)) / 2;
@@ -2665,6 +3666,9 @@
     dragDx = Math.max(-w, Math.min(w, dx * gain));
     dragFrom.style.transform = `translateX(${dragDx}px)`;
     dragTo.style.transform = `translateX(${dragDir * w + dragDx}px)`;
+    // 拖动越过吸附阈值就实时把顶栏高亮切到目标页；拉回阈值内恢复当前页
+    const threshold = w * (state.settings.snapPercent || 22) / 100;
+    updateDragPreview(Math.abs(dragDx) >= threshold ? dragTarget : ui.view);
   }
   function blockDragClick() {
     suppressClick = true;
@@ -2686,6 +3690,8 @@
     from.style.transform = `translateX(${commit ? -dir * w : 0}px)`;
     to.style.transform = `translateX(${commit ? 0 : dir * w}px)`;
     if (commit) { ui.view = target; renderTabs(); haptic(30); }
+    else renderTabs();
+    dragPreviewTarget = '';
     setTimeout(() => {
       from.classList.remove('anim');
       to.classList.remove('anim');
@@ -2703,8 +3709,8 @@
 
   document.addEventListener('touchstart', (e) => {
     if (!e.touches || !e.touches.length || animating || $('.modal-mask') || !MAIN_VIEWS.includes(ui.view)) return;
-    // 表单、按钮、快捷分类与分段控件：保留自身点击/横滑，不启动页面拖动
-    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-card, .quick-cats, .seg')) return;
+    // 表单、按钮、快捷预设与分段控件：保留自身点击/横滑，不启动页面拖动
+    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-presets, .seg')) return;
     touchX = e.touches[0].clientX; touchY = e.touches[0].clientY;
     touchStartTime = performance.now();
     touching = true; dragging = false; dragDx = 0;
@@ -2746,17 +3752,15 @@
   }, { passive: false });
 
   // ---------- 事件绑定 ----------
-  $$('.page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== ui.view) go(s.dataset.v); });
+  $$('#top-tabs .page-tab').forEach(s => s.onclick = () => { if (s.dataset.v !== activeTabFor(ui.view)) go(s.dataset.v); else if (s.dataset.v === 'ledger' && ui.view !== 'ledger') go('ledger'); });
+  window.addEventListener('resize', () => { layoutCycleTabs(); renderTabs(); });
   $('#btn-open-settings').onclick = () => show('settings');
-  $('#btn-open-settings2').onclick = () => show('settings');
-  $('#btn-open-settings3').onclick = () => show('settings');
   $('#btn-settings-back').onclick = () => show('ledger');
   $('#btn-budget-back').onclick = () => show('ledger');
   $('#btn-cats-back').onclick = () => show('budget');
   $('#btn-stats-back').onclick = () => show('ledger');
   $('#btn-cycle').onclick = pickCycle;
   $('#btn-add-ledger').onclick = () => openLedgerModal();
-  $('#btn-fab').onclick = () => openRecordModal();
   function syncSendBtn() { $('#btn-send').disabled = !$('#chat-input').value.trim() && !ui.pendingImages.length; }
   $('#btn-chat-image').innerHTML = uiIcon('image', 23);
   $('#btn-chat-image').onclick = () => $('#chat-image-input').click();
@@ -2767,7 +3771,6 @@
   $('#btn-send').onclick = sendChat;
   $('#chat-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') sendChat(); });
   $('#flow-search').addEventListener('input', (e) => { ui.flowSearch = e.target.value; renderFlow(cycleRecords(activeCycle())); });
-  $$('#quick-type button').forEach(b => b.onclick = () => { ui.quickType = b.dataset.t; renderLedger(); });
 
   // 统计页交互
   $$('#stats-seg button').forEach(b => b.onclick = () => { ui.statsRange = b.dataset.r; if (ui.statsRange === 'custom' && !$('#stats-from').value) { $('#stats-from').value = currentCycle(); $('#stats-to').value = todayStr(); } renderStats(); });
@@ -2840,8 +3843,6 @@
   settlePiggy();
   save(); // 首次启动/迁移后立即落盘规范化状态，后续测试与下次启动读到同一份数据
   $('#btn-open-settings').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings2').innerHTML = uiIcon('settings', 24);
-  $('#btn-open-settings3').innerHTML = uiIcon('settings', 24);
   $('#btn-stats-back').innerHTML = uiIcon('back', 24);
   $('#btn-settings-back').innerHTML = uiIcon('back', 24);
   $('#btn-budget-back').innerHTML = uiIcon('back', 24);

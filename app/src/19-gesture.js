@@ -20,13 +20,14 @@
   const MAIN_VIEWS = ['chat', 'ledger', 'piggy'];
   let touchX = 0, touchY = 0, touchStartTime = 0, touching = false;
   let dragging = false, dragFrom = null, dragTo = null, dragTarget = '', dragDir = 0, dragDx = 0;
+  let dragPreviewTarget = '';
   let suppressClick = false;
 
+  // 循环：记账 → 账本 → 储蓄罐 → 记账（右滑反向；设置由顶栏齿轮打开，不参与滑动循环）
   function dragDestination(view, dx) {
-    if (view === 'chat') return dx < 0 ? 'ledger' : 'piggy';
-    if (view === 'ledger') return dx < 0 ? 'piggy' : 'chat';
-    if (view === 'piggy') return dx < 0 ? 'chat' : 'ledger';
-    return null;
+    const i = MAIN_VIEWS.indexOf(view);
+    if (i < 0) return null;
+    return MAIN_VIEWS[(i + (dx < 0 ? 1 : -1) + MAIN_VIEWS.length) % MAIN_VIEWS.length];
   }
   function prepareDrag(dx) {
     dragTarget = dragDestination(ui.view, dx);
@@ -46,6 +47,11 @@
     return true;
   }
   function pageWidth(el) { return el?.clientWidth || window.innerWidth || 360; }
+  function updateDragPreview(target) {
+    if (dragPreviewTarget === target) return;
+    dragPreviewTarget = target;
+    renderTabs(target);
+  }
   function moveDrag(dx) {
     const w = pageWidth(dragFrom);
     const sensitivity = (220 - (state.settings.swipeThreshold || 80)) / 2;
@@ -54,6 +60,9 @@
     dragDx = Math.max(-w, Math.min(w, dx * gain));
     dragFrom.style.transform = `translateX(${dragDx}px)`;
     dragTo.style.transform = `translateX(${dragDir * w + dragDx}px)`;
+    // 拖动越过吸附阈值就实时把顶栏高亮切到目标页；拉回阈值内恢复当前页
+    const threshold = w * (state.settings.snapPercent || 22) / 100;
+    updateDragPreview(Math.abs(dragDx) >= threshold ? dragTarget : ui.view);
   }
   function blockDragClick() {
     suppressClick = true;
@@ -75,6 +84,8 @@
     from.style.transform = `translateX(${commit ? -dir * w : 0}px)`;
     to.style.transform = `translateX(${commit ? 0 : dir * w}px)`;
     if (commit) { ui.view = target; renderTabs(); haptic(30); }
+    else renderTabs();
+    dragPreviewTarget = '';
     setTimeout(() => {
       from.classList.remove('anim');
       to.classList.remove('anim');
@@ -92,8 +103,8 @@
 
   document.addEventListener('touchstart', (e) => {
     if (!e.touches || !e.touches.length || animating || $('.modal-mask') || !MAIN_VIEWS.includes(ui.view)) return;
-    // 表单、按钮、快捷分类与分段控件：保留自身点击/横滑，不启动页面拖动
-    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-card, .quick-cats, .seg')) return;
+    // 表单、按钮、快捷预设与分段控件：保留自身点击/横滑，不启动页面拖动
+    if (e.target.closest && e.target.closest('input, textarea, select, button, .quick-presets, .seg')) return;
     touchX = e.touches[0].clientX; touchY = e.touches[0].clientY;
     touchStartTime = performance.now();
     touching = true; dragging = false; dragDx = 0;

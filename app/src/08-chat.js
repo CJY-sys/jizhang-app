@@ -1,5 +1,7 @@
   // ---------- 聊天 ----------
   const MAX_MSG_CHARS = 12000; // 单条聊天消息上限，防止长 AI 回复把 localStorage 5MB 配额一次撑爆
+  const CHAT_IMAGE_MAX_SIDE = 800;   // 新保存聊天图片的最长边（原 960）：缩放后再存，显著减小 IndexedDB 占用
+  const CHAT_IMAGE_QUALITY = 0.72;   // WebP 优先，WebView/浏览器不支持编码 WebP 时回退 JPEG
   const legacyImageSrcs = new WeakMap();      // 旧格式 dataURL，避免写进 DOM 属性重复占内存
   const chatImageUnloadTimers = new WeakMap();
   let chatImageObserver = null;
@@ -162,6 +164,7 @@
     $('#chat-list').innerHTML = '';
     state.chat.forEach(appendMsg);
     scrollChat();
+    if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
   }
   function scrollChat() { const el = $('#chat-list'); requestAnimationFrame(() => el.scrollTop = el.scrollHeight); }
 
@@ -181,6 +184,7 @@
     const ids = addRecords([item]);
     replyRecords(ids);
     state.lastAction = { type: 'add', recordIds: ids }; save();
+    if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
   }
   // 全部大类选择弹层（分类多的时候，聊天里只放几个按钮）
   function openCategoryPicker(title, onPick) {
@@ -239,7 +243,7 @@
       let categoryId = null;
       if (type === 'expense' && !transfer) categoryId = CATEGORY_MAP[it.categoryId] && !CATEGORY_MAP[it.categoryId].system ? it.categoryId : UNCATEGORIZED.id;
       const ledger = type === 'expense' && !transfer && categoryId ? ledgerOf(categoryId) : null;
-      const note = String(it.note ?? '');
+      const note = clipNote(it.note);
       const date = Parser.isValidDate(it.date) ? it.date : todayStr();
       const incomeCat = type === 'income' ? (INCOME_CAT_NAMES.includes(it.incomeCat) ? it.incomeCat : matchIncomeCat(note)) : null;
       const r = { id: uid(), type, amount, categoryId, ledgerId: ledger?.id || null, note, date, createdAt: Date.now(), incomeCat };
@@ -260,6 +264,7 @@
       state.lastAction = null; save();
       settlePiggy();
       addMsg('bot', `已撤销 ${removed.length} 笔记录。`);
+      if (typeof refreshQuickPresets === 'function') refreshQuickPresets();
     } else addMsg('bot', '没有可撤销的记录了。');
   }
 
@@ -287,6 +292,16 @@
       box.appendChild(opt);
     }
   }
+  function chatImageTargetSize(w, h, maxSide) {
+    const max = maxSide || CHAT_IMAGE_MAX_SIDE;
+    const scale = Math.min(1, max / Math.max(w, h));
+    return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+  }
+  function encodeChatImage(canvas) {
+    const webp = canvas.toDataURL('image/webp', CHAT_IMAGE_QUALITY);
+    if (/^data:image\/webp;base64,/.test(webp)) return webp;
+    return canvas.toDataURL('image/jpeg', CHAT_IMAGE_QUALITY);
+  }
   function compressChatImage(file) {
     return new Promise((resolve, reject) => {
       if (!file.type.startsWith('image/')) { reject(new Error('type')); return; }
@@ -296,14 +311,14 @@
         const img = new Image();
         img.onerror = () => reject(new Error('image'));
         img.onload = () => {
-          const max = 960, scale = Math.min(1, max / Math.max(img.width, img.height));
+          const size = chatImageTargetSize(img.width, img.height);
           const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
+          canvas.width = size.width;
+          canvas.height = size.height;
           const ctx = canvas.getContext('2d');
           ctx.fillStyle = '#FFF'; ctx.fillRect(0, 0, canvas.width, canvas.height);
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', .74));
+          resolve(encodeChatImage(canvas));
         };
         img.src = reader.result;
       };
@@ -335,6 +350,18 @@
     const text = input.value.trim();
     const images = ui.pendingImages.slice();
     if (!text && !images.length) return;
+    const quickModeAtSend = !!(ui.quick && ui.quick.mode === 'amounts');
+    // 快捷预设金额模式：纯金额直接按当前选中分类/收入记账；非法金额提示并保留输入；完整聊天句仍走原解析
+    if (text && !images.length && quickModeAtSend && typeof quickLooksLikeAmountInput === 'function' && typeof quickParseCustomAmount === 'function') {
+      if (quickLooksLikeAmountInput(text)) {
+        const amt = quickParseCustomAmount(text);
+        if (!amt) { toast('请输入金额，如 15'); if (typeof syncSendBtn === 'function') syncSendBtn(); return; }
+        input.value = '';
+        if (typeof syncSendBtn === 'function') syncSendBtn();
+        quickRecordFromPreset(amt, null);
+        return;
+      }
+    }
     const ai = state.settings.ai;
     const aiOn = ai.enabled && ai.baseUrl && ai.apiKey && ai.model;
     // “识别后不保存”时图片没有去处：未开 AI 就不发送，提示用户
@@ -350,6 +377,11 @@
       savedImages = stored.fallbackImages.length ? stored.fallbackImages : null;
     }
     addMsg('user', text, null, null, savedImages, imageIds);
+    // 金额模式下改发完整聊天句：发送后复位快捷预设与默认 placeholder，避免残留选中态
+    if (text && quickModeAtSend && typeof quickInitialState === 'function') {
+      ui.quick = quickInitialState();
+      if (typeof renderQuickPresets === 'function') renderQuickPresets(false);
+    }
     // 只发图片时，AI 开启则直接分析；未开启则仅保存到聊天记录
     if (!text && images.length) {
       if (aiOn) {
@@ -442,6 +474,7 @@
         }
         for (const it of pending) askCategory(it, rawText);
         if (!ok.length && !pending.length) addMsg('bot', '没识别到有效金额，试试“午饭 15”这样写。');
+        if (ok.length && typeof refreshQuickPresets === 'function') refreshQuickPresets();
         break;
       }
       case 'invalid': addMsg('bot', '没看懂这笔。可以写“午饭 15”“打车 18.5”，或发“帮助”看用法。'); break;
