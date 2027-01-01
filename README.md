@@ -2,7 +2,7 @@
 
 一款纯离线的安卓记账应用：用一句话记账，自动归类，查看账本与统计，每期把结余存进储蓄罐。核心功能不联网；AI 识别与问答是可选功能，默认关闭。
 
-当前版本：**v2.5 (43)** · Android 8.0+（minSdk 26 / targetSdk 34）· 包名 `com.jizhang.app`
+当前版本：**v2.6 (44)** · Android 8.0+（minSdk 26 / targetSdk 34）· 包名 `com.jizhang.app`
 
 <img src="android/icon.png" width="160" alt="记账 App 图标">
 
@@ -23,16 +23,16 @@
 
 ## 安装
 
-已构建的 Android 安装包以 **`jizhang-app-v2.5.apk`**（v2.5 / versionCode 43）作为 GitHub Release 附件发布；它由构建脚本生成的 `记账.apk` 重命名而来。源码仓库按 `.gitignore` 不跟踪 `*.apk`。[下载 v2.5](https://github.com/CJY-sys/jizhang-app/releases/tag/v2.5)。
+已构建的 Android 安装包以 **`jizhang-app-v2.6.apk`**（v2.6 / versionCode 44）作为 GitHub Release 附件发布；它由构建脚本生成的 `记账.apk` 重命名而来。源码仓库按 `.gitignore` 不跟踪 `*.apk`。[下载 v2.6](https://github.com/CJY-sys/jizhang-app/releases/tag/v2.6)。
 
 - 传到安卓手机后直接安装；首次安装需允许「安装未知来源应用」。
 - 当前 APK 为 **debug 签名**，适合个人自用与测试；同签名可覆盖升级并保留数据。
 - 卸载 App 会删除本地数据，换机或卸载前请先在「设置 → 数据」导出 JSON 备份。
 
-SHA-256（v2.5 APK）：
+SHA-256（v2.6 APK）：
 
 ```text
-E3CFDD32A3FBE40ECDD62EC8275D6F9F0E02B27F36F7BF1E21AE976BC1866D02
+CCD2EAD53E569BE34F02DCC82A214F375031A5685906FDDF5E99973BF5C2C614
 ```
 
 ## 技术形态
@@ -51,6 +51,7 @@ E3CFDD32A3FBE40ECDD62EC8275D6F9F0E02B27F36F7BF1E21AE976BC1866D02
 - 当前状态（2026-12-28）：AccessKey ID/Secret/AppKey 均已内置（分段混淆）。已验证：`CreateToken` HTTP 200；FlashRecognizer 极速版返回 `40000010 FREE_TRIAL_EXPIRED`（该接口仅商用版，免费套餐不覆盖）；改用支持免费套餐的**一句话识别** `/stream/v1/asr`，用 0.5 秒 16k 静音 WAV 单次最小请求返回 **HTTP 200 / status `20000000` / message `SUCCESS`**（静音 `result` 为空，链路已通；未做重复/大段请求）。
 - 接口与响应：`CreateToken` 返回 `{"Token":{"Id","ExpireTime"}}`，缓存至过期前 60 秒；`/stream/v1/asr` 请求头 `X-NLS-Token`，成功响应 `status=20000000`、文本在 `result`；常见失败码（40000001 token 过期/无效、40020105 Appkey 不存在、40020106 Appkey 与账号不匹配、40000010 未开通/欠费/免费额度过期、40000003 参数/格式错误）均映射为中文提示（不暴露内部细节或 token）。
 - 录音格式：`AudioContext` 采集 PCM（单声道）→ 线性重采样到 16 kHz → 16bit WAV；60 秒上限（约 1.9 MB，5 MB 安全上限）；WAV/采样率/时长与一句话识别要求匹配。
+- 录音权限（v2.6 修复）：Manifest 同时声明 `RECORD_AUDIO` 与 `MODIFY_AUDIO_SETTINGS`。Chromium/Android WebView 的音频采集要求两者齐备，缺少 `MODIFY_AUDIO_SETTINGS` 时 `getUserMedia` 会报 `NotReadableError`（App 提示「麦克风被其他应用占用或无法启动」）。
 - 安全说明与建议：前端内置凭证可被拆包/逆向，轻量混淆不是强安全；用户/仓库主已知情接受。当前内置的是阿里云 AccessKey ID/Secret，**强烈建议改用仅授予「智能语音交互」所需权限的 RAM 子账号 AccessKey，而非主账号 AK**；若已使用主账号或怀疑泄露，请立即在 RAM/AccessKey 控制台禁用/轮换并收窄权限。WebView 为让本地资产页能调用内置 NLS/AI HTTPS 接口开启了 `setAllowUniversalAccessFromFileURLs(true)`（页面只加载本地资产，不加载远程页面）；如未来加载远程内容需重新评估该设置。Token/Key 不写入 localStorage、设置页、备份/导入、toast 或日志。
 
 ## 本地预览
@@ -70,7 +71,7 @@ node tools/serve.js        # http://127.0.0.1:8123/ 正式预览，含本机真�
 npm test
 ```
 
-会重新拼接 `app.js`、做语法检查，并运行纯 Node 回归（当前 **46/46**：解析器、储蓄罐对账、状态规范化、周期删除、CSV 导出、备注长度上限、聊天图片压缩、快捷预设排序与快捷记账、收入/分类收回与互切、顶栏紧凑三槽/轮转、动态 placeholder 与自定义金额解析/入账、内置 STT 配置混淆/明文检查/缺项校验、HMAC-SHA1/CreateToken 签名/Token 解析缓存、FlashRecognizer 请求与响应/错误映射、PCM 重采样/WAV 编码/时长大小限制/状态机、旧 STT 字段丢弃、备份剔除 AI 密钥/旧 STT 字段等）。
+会重新拼接 `app.js`、做语法检查，并运行纯 Node 回归（当前 **47/47**：解析器、储蓄罐对账、状态规范化、周期删除、CSV 导出、备注长度上限、聊天图片压缩、快捷预设排序与快捷记账、收入/分类收回与互切、顶栏紧凑三槽/轮转、动态 placeholder 与自定义金额解析/入账、内置 STT 配置混淆/明文检查/缺项校验、HMAC-SHA1/CreateToken 签名/Token 解析缓存、FlashRecognizer 请求与响应/错误映射、PCM 重采样/WAV 编码/时长大小限制/状态机、旧 STT 字段丢弃、Android WebView 录音权限声明、备份剔除 AI 密钥/旧 STT 字段等）。
 
 Playwright 端到端回归（当前 **123/123**）需要 Windows + Microsoft Edge：
 

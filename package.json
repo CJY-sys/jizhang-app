@@ -1,6 +1,6 @@
 {
   "name": "jizhang-app",
-  "version": "2.4.0",
+  "version": "2.6.0",
   "private": true,
   "description": "纯离线安卓记账 App（WebView + 原生壳）",
   "scripts": {

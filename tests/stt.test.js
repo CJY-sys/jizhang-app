@@ -269,3 +269,10 @@ test('旧数据兼容：normalize 丢弃 settings.stt（旧用户配置/密钥�
   assert.equal(JSON.stringify(state).includes('old.example'), false);
   assert.equal(state.settings.ai.apiKey, 'ai-dummy');
 });
+
+test('Android WebView 录音权限：Manifest 同时声明 RECORD_AUDIO 与 MODIFY_AUDIO_SETTINGS', () => {
+  const manifest = fs.readFileSync(path.join(__dirname, '..', 'android', 'AndroidManifest.xml'), 'utf8');
+  assert.ok(manifest.includes('android.permission.RECORD_AUDIO'));
+  // Chromium 的音频采集要求两者同时声明；缺 MODIFY_AUDIO_SETTINGS 时 getUserMedia 报 NotReadableError
+  assert.ok(manifest.includes('android.permission.MODIFY_AUDIO_SETTINGS'));
+});
